@@ -24,4 +24,3 @@ describe("game-vehicles", () => {
     expect(nearest?.id).toBe(jeep.id);
   });
 });
-

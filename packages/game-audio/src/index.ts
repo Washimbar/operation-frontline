@@ -1,8 +1,18 @@
 import type { WeaponCategory } from "@frontline/shared-types";
 
+export interface ExternalAudioMap {
+  readonly assault_rifle?: string | null;
+  readonly pistol?: string | null;
+  readonly sniper_rifle?: string | null;
+  readonly reload?: string | null;
+  readonly hit?: string | null;
+}
+
 export class TacticalAudioEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
+  private readonly decodedBuffers = new Map<string, AudioBuffer>();
+  private pendingUrls: ExternalAudioMap | null = null;
 
   unlock(): void {
     if (typeof window === "undefined") return;
@@ -12,6 +22,50 @@ export class TacticalAudioEngine {
     if (this.ctx?.state === "suspended") {
       void this.ctx.resume();
     }
+    if (this.pendingUrls && this.ctx) {
+      const urls = this.pendingUrls;
+      this.pendingUrls = null;
+      void this.decodeAll(urls);
+    }
+  }
+
+  loadExternalAudio(urls: ExternalAudioMap): void {
+    if (!this.ctx) {
+      this.pendingUrls = urls;
+      return;
+    }
+    void this.decodeAll(urls);
+  }
+
+  private async decodeAll(urls: ExternalAudioMap): Promise<void> {
+    if (!this.ctx || typeof fetch === "undefined") return;
+    const entries = Object.entries(urls) as [string, string | null | undefined][];
+    for (const [key, url] of entries) {
+      if (!url) continue;
+      try {
+        const res = await fetch(url);
+        if (!res.ok) continue;
+        const arrayBuf = await res.arrayBuffer();
+        const audioBuf = await this.ctx.decodeAudioData(arrayBuf);
+        this.decodedBuffers.set(key, audioBuf);
+      } catch {
+        // Fallback to procedural Web Audio synthesis
+      }
+    }
+  }
+
+  private playBuffer(key: string, volume = 0.5): boolean {
+    if (this.muted || !this.ctx) return false;
+    const buffer = this.decodedBuffers.get(key);
+    if (!buffer) return false;
+    const source = this.ctx.createBufferSource();
+    source.buffer = buffer;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(volume, this.ctx.currentTime);
+    source.connect(gain);
+    gain.connect(this.ctx.destination);
+    source.start();
+    return true;
   }
 
   setMuted(muted: boolean): void {
@@ -23,6 +77,7 @@ export class TacticalAudioEngine {
   }
 
   playShot(category: WeaponCategory): void {
+    if (this.playBuffer(category, 0.55)) return;
     if (this.muted || !this.ctx) return;
     const now = this.ctx.currentTime;
     const duration =
@@ -60,10 +115,12 @@ export class TacticalAudioEngine {
   }
 
   playReload(): void {
+    if (this.playBuffer("reload", 0.4)) return;
     this.playTone(520, 0.05, 0.12, "triangle");
   }
 
   playHitMarker(killed: boolean, headshot: boolean): void {
+    if (!killed && this.playBuffer("hit", 0.35)) return;
     if (killed) {
       this.playTone(headshot ? 1320 : 980, 0.09, 0.2, "triangle");
     } else {
@@ -87,6 +144,7 @@ export class TacticalAudioEngine {
   }
 
   dispose(): void {
+    this.decodedBuffers.clear();
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

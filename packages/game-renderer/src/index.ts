@@ -25,11 +25,31 @@ import {
   findRightHandBone,
   tryLoadCharacterContainer,
 } from "@frontline/game-animation";
-import type { ArenaDefinition, TargetBotState } from "@frontline/game-entities";
+import type { ArenaBlock, ArenaDefinition, TargetBotState } from "@frontline/game-entities";
 import type { WorldLootItem } from "@frontline/game-loot";
 import type { IslandTerrain } from "@frontline/game-terrain";
-import type { VehicleState } from "@frontline/game-vehicles";
+import type { VehicleKind, VehicleState } from "@frontline/game-vehicles";
 import type { Vec3Like, WeaponCategory } from "@frontline/shared-types";
+
+import {
+  type AssetLoadProgress,
+  AssetManager,
+  type AudioAssetManifest,
+  EMPTY_ASSET_MANIFEST,
+  type GameAssetManifest,
+  collectManifestUrls,
+  fetchAssetManifest,
+} from "./assets.js";
+
+export {
+  AssetManager,
+  EMPTY_ASSET_MANIFEST,
+  collectManifestUrls,
+  fetchAssetManifest,
+  type AssetLoadProgress,
+  type AudioAssetManifest,
+  type GameAssetManifest,
+};
 
 export type GraphicsQualityPreset = "low" | "medium" | "high" | "ultra";
 
@@ -145,7 +165,10 @@ export class TacticalArenaRenderer {
   private readonly sunLight: DirectionalLight;
   private readonly botVisuals = new Map<string, BotVisual>();
   private readonly lootVisuals = new Map<string, Mesh>();
-  private readonly vehicleVisuals = new Map<string, TransformNode>();
+  private readonly vehicleVisuals = new Map<string, { node: TransformNode; kind: VehicleKind }>();
+  private readonly arenaBlockVisuals: { block: ArenaBlock; mesh: Mesh }[] = [];
+  private readonly assetManager: AssetManager;
+  private loadedManifest: GameAssetManifest | null = null;
   private readonly tracers: TracerEntry[] = [];
   private readonly areaEffects: EffectEntry[] = [];
   private readonly muzzleFlashMesh: Mesh;
@@ -166,6 +189,7 @@ export class TacticalArenaRenderer {
   ) {
     this.currentQuality = quality;
     this.scene = new Scene(engine);
+    this.assetManager = new AssetManager(this.scene);
     this.scene.clearColor = new Color4(0.42, 0.58, 0.76, 1);
     this.scene.fogMode = Scene.FOGMODE_EXP2;
     this.scene.fogColor = new Color3(0.46, 0.58, 0.72);
@@ -366,73 +390,81 @@ export class TacticalArenaRenderer {
 
   syncVehicles(vehicles: readonly VehicleState[]): void {
     for (const v of vehicles) {
-      let node = this.vehicleVisuals.get(v.id);
-      if (!node) {
-        node = new TransformNode(`veh-${v.id}`, this.scene);
-        const bodyMat = new PBRMetallicRoughnessMaterial(`veh-mat-${v.id}`, this.scene);
-        bodyMat.baseColor =
-          v.kind === "jeep" ? new Color3(0.24, 0.3, 0.2) : new Color3(0.55, 0.42, 0.2);
-        bodyMat.roughness = 0.55;
-        bodyMat.metallic = 0.35;
+      let entry = this.vehicleVisuals.get(v.id);
+      if (!entry) {
+        const node = new TransformNode(`veh-${v.id}`, this.scene);
+        const externalUrl = this.loadedManifest?.vehicles[v.kind];
+        const instantiated = externalUrl
+          ? this.assetManager.instantiate(externalUrl, `veh-glb-${v.id}`, node)
+          : null;
 
-        const tireMat = new PBRMetallicRoughnessMaterial(`veh-tire-${v.id}`, this.scene);
-        tireMat.baseColor = new Color3(0.1, 0.1, 0.11);
-        tireMat.roughness = 0.9;
+        if (!instantiated) {
+          const bodyMat = new PBRMetallicRoughnessMaterial(`veh-mat-${v.id}`, this.scene);
+          bodyMat.baseColor =
+            v.kind === "jeep" ? new Color3(0.24, 0.3, 0.2) : new Color3(0.55, 0.42, 0.2);
+          bodyMat.roughness = 0.55;
+          bodyMat.metallic = 0.35;
 
-        const chassis = MeshBuilder.CreateBox(
-          `veh-ch-${v.id}`,
-          {
-            width: v.kind === "jeep" ? 2.1 : 1.75,
-            height: 0.8,
-            depth: v.kind === "jeep" ? 4.2 : 3.5,
-          },
-          this.scene,
-        );
-        chassis.position.y = 0.72;
-        chassis.parent = node;
-        chassis.material = bodyMat;
-        this.shadowGenerator?.addShadowCaster(chassis);
+          const tireMat = new PBRMetallicRoughnessMaterial(`veh-tire-${v.id}`, this.scene);
+          tireMat.baseColor = new Color3(0.1, 0.1, 0.11);
+          tireMat.roughness = 0.9;
 
-        const cabin = MeshBuilder.CreateBox(
-          `veh-cab-${v.id}`,
-          {
-            width: v.kind === "jeep" ? 1.9 : 1.45,
-            height: 0.75,
-            depth: v.kind === "jeep" ? 2.1 : 1.5,
-          },
-          this.scene,
-        );
-        cabin.position.set(0, 1.42, -0.25);
-        cabin.parent = node;
-        cabin.material = bodyMat;
-        this.shadowGenerator?.addShadowCaster(cabin);
-
-        const wheelCoords: readonly (readonly [number, number])[] = [
-          [-0.95, 1.35],
-          [0.95, 1.35],
-          [-0.95, -1.35],
-          [0.95, -1.35],
-        ];
-        for (let wi = 0; wi < wheelCoords.length; wi += 1) {
-          const coord = wheelCoords[wi];
-          if (!coord) continue;
-          const wheel = MeshBuilder.CreateCylinder(
-            `veh-w-${v.id}-${wi}`,
-            { diameter: 0.78, height: 0.34, tessellation: 12 },
+          const chassis = MeshBuilder.CreateBox(
+            `veh-ch-${v.id}`,
+            {
+              width: v.kind === "jeep" ? 2.1 : 1.75,
+              height: 0.8,
+              depth: v.kind === "jeep" ? 4.2 : 3.5,
+            },
             this.scene,
           );
-          wheel.rotation.z = Math.PI / 2;
-          wheel.position.set(coord[0], 0.39, coord[1]);
-          wheel.parent = node;
-          wheel.material = tireMat;
+          chassis.position.y = 0.72;
+          chassis.parent = node;
+          chassis.material = bodyMat;
+          this.shadowGenerator?.addShadowCaster(chassis);
+
+          const cabin = MeshBuilder.CreateBox(
+            `veh-cab-${v.id}`,
+            {
+              width: v.kind === "jeep" ? 1.9 : 1.45,
+              height: 0.75,
+              depth: v.kind === "jeep" ? 2.1 : 1.5,
+            },
+            this.scene,
+          );
+          cabin.position.set(0, 1.42, -0.25);
+          cabin.parent = node;
+          cabin.material = bodyMat;
+          this.shadowGenerator?.addShadowCaster(cabin);
+
+          const wheelCoords: readonly (readonly [number, number])[] = [
+            [-0.95, 1.35],
+            [0.95, 1.35],
+            [-0.95, -1.35],
+            [0.95, -1.35],
+          ];
+          for (let wi = 0; wi < wheelCoords.length; wi += 1) {
+            const coord = wheelCoords[wi];
+            if (!coord) continue;
+            const wheel = MeshBuilder.CreateCylinder(
+              `veh-w-${v.id}-${wi}`,
+              { diameter: 0.78, height: 0.34, tessellation: 12 },
+              this.scene,
+            );
+            wheel.rotation.z = Math.PI / 2;
+            wheel.position.set(coord[0], 0.39, coord[1]);
+            wheel.parent = node;
+            wheel.material = tireMat;
+          }
         }
 
-        this.vehicleVisuals.set(v.id, node);
+        entry = { node, kind: v.kind };
+        this.vehicleVisuals.set(v.id, entry);
       }
 
-      node.setEnabled(v.health > 0);
-      node.position.set(v.position.x, v.position.y, v.position.z);
-      node.rotation.y = v.yaw;
+      entry.node.setEnabled(v.health > 0);
+      entry.node.position.set(v.position.x, v.position.y, v.position.z);
+      entry.node.rotation.y = v.yaw;
     }
   }
 
@@ -677,6 +709,7 @@ export class TacticalArenaRenderer {
       }
       mesh.receiveShadows = true;
       this.shadowGenerator?.addShadowCaster(mesh);
+      this.arenaBlockVisuals.push({ block, mesh });
     }
   }
 
@@ -1094,6 +1127,74 @@ export class TacticalArenaRenderer {
   }
 
   /**
+   * Preloads all configured .glb models from a GameAssetManifest and hot-swaps
+   * characters, weapons (FPS + TPS), vehicles, and buildings/props automatically.
+   */
+  async applyAssetManifest(
+    manifest: GameAssetManifest,
+    onProgress?: (progress: AssetLoadProgress) => void,
+  ): Promise<void> {
+    this.loadedManifest = manifest;
+    await this.assetManager.preloadManifest(manifest, onProgress);
+
+    // 1. Character model
+    if (manifest.characters.soldier) {
+      await this.tryLoadExternalCharacterModel(manifest.characters.soldier);
+    }
+
+    // 2. Weapons (both FPS viewmodel and TPS held weapon)
+    const categories: readonly WeaponCategory[] = ["assault_rifle", "pistol", "sniper_rifle"];
+    for (const cat of categories) {
+      const url = manifest.weapons[cat];
+      if (!url) continue;
+
+      const fpsOld = this.weaponParts.get(cat);
+      const fpsNew = this.assetManager.instantiate(url, `glb-fps-${cat}`, this.viewModelRoot);
+      if (fpsNew) {
+        const wasEnabled = fpsOld?.isEnabled() ?? false;
+        fpsOld?.dispose();
+        fpsNew.setEnabled(wasEnabled);
+        this.weaponParts.set(cat, fpsNew);
+      }
+
+      const tpsOld = this.playerRig.weaponMeshes.get(cat);
+      const tpsNew = this.assetManager.instantiate(
+        url,
+        `glb-tps-${cat}`,
+        this.playerRig.weaponHolder,
+      );
+      if (tpsNew) {
+        const wasEnabled = tpsOld?.isEnabled() ?? false;
+        tpsOld?.dispose();
+        tpsNew.setEnabled(wasEnabled);
+        this.playerRig.weaponMeshes.set(cat, tpsNew);
+      }
+    }
+
+    // 3. Vehicles (hot-swap any already-spawned vehicles)
+    for (const [id, entry] of this.vehicleVisuals.entries()) {
+      const url = manifest.vehicles[entry.kind];
+      if (!url) continue;
+      for (const child of entry.node.getChildMeshes()) {
+        child.setEnabled(false);
+      }
+      this.assetManager.instantiate(url, `veh-glb-${id}`, entry.node);
+    }
+
+    // 4. Buildings / Props
+    for (const { block, mesh } of this.arenaBlockVisuals) {
+      const url = manifest.buildings[block.material];
+      if (!url) continue;
+      const anchor = new TransformNode(`bldg-anchor-${block.id}`, this.scene);
+      anchor.position.set(block.center.x, block.center.y - block.size.y * 0.5, block.center.z);
+      const inst = this.assetManager.instantiate(url, `bldg-glb-${block.id}`, anchor);
+      if (inst) {
+        mesh.setEnabled(false);
+      }
+    }
+  }
+
+  /**
    * Attempts to load a rigged glTF/GLB human soldier model (e.g. /assets/characters/soldier.glb).
    * If found, replaces the procedural body with the rigged skeletal mesh and attaches the weapon
    * to the right-hand bone. If absent, keeps the procedural soldier with zero errors.
@@ -1301,6 +1402,7 @@ export class TacticalArenaRenderer {
   dispose(): void {
     this.glbPlayerAnim?.dispose();
     this.glbPlayerAnim = null;
+    this.assetManager.dispose();
     for (const t of this.tracers) {
       t.mesh.dispose();
     }

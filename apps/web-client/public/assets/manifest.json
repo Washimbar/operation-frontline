@@ -1,0 +1,29 @@
+{
+  "version": "0.1.0",
+  "characters": {
+    "soldier": null
+  },
+  "weapons": {
+    "assault_rifle": null,
+    "pistol": null,
+    "sniper_rifle": null
+  },
+  "vehicles": {
+    "jeep": null,
+    "buggy": null
+  },
+  "buildings": {
+    "concrete": null,
+    "steel": null,
+    "crate": null,
+    "sandbag": null
+  },
+  "audio": {
+    "assault_rifle": null,
+    "pistol": null,
+    "sniper_rifle": null,
+    "reload": null,
+    "hit": null
+  }
+}
+

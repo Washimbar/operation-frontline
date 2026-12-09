@@ -43,6 +43,7 @@ import {
   PerformanceMonitor,
   TacticalArenaRenderer,
   createBabylonEngine,
+  fetchAssetManifest,
 } from "@frontline/game-renderer";
 import { SafeZoneController, type SafeZoneSnapshot } from "@frontline/game-safe-zone";
 import { IslandTerrain } from "@frontline/game-terrain";
@@ -272,10 +273,10 @@ export class GameClient {
 
     this.cameraManager.setMode("tps");
     this.renderer.setPlayerBodyVisible(true);
-    void this.renderer.tryLoadExternalCharacterModel("/assets/characters/manifest.json");
     this.renderer.syncBots(this.bots);
     this.renderer.syncLoot(this.lootItems, 0);
     this.renderer.syncVehicles(this.vehicles);
+    void this.loadUnifiedAssets();
 
     this.snapshot = this.buildSnapshot();
     this.bindEvents();
@@ -288,6 +289,13 @@ export class GameClient {
       this.listeners.delete(listener);
     };
   };
+
+  private async loadUnifiedAssets(): Promise<void> {
+    const manifest = await fetchAssetManifest("/assets/manifest.json");
+    if (!manifest) return;
+    this.audio.loadExternalAudio(manifest.audio);
+    await this.renderer.applyAssetManifest(manifest);
+  }
 
   getSnapshot = (): HudSnapshot => this.snapshot;
 
