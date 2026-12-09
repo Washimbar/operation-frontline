@@ -18,6 +18,7 @@
     "@frontline/game-renderer": "workspace:*",
     "@frontline/game-safe-zone": "workspace:*",
     "@frontline/game-terrain": "workspace:*",
+    "@frontline/game-vehicles": "workspace:*",
     "@frontline/game-weapons": "workspace:*",
     "@frontline/shared-types": "workspace:*",
     "react": "^19.3.1",

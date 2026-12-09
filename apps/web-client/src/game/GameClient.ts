@@ -12,9 +12,14 @@ import {
 import {
   type GearTier,
   type PlayerInventoryState,
+  type ScopeType,
   createInitialInventory,
+  getScopeAdsFovDegrees,
   getVestMaxArmor,
+  stepBoostDecayAndHeal,
+  tryAddEnergyDrink,
   tryAddMedkit,
+  tryUseEnergyDrink,
   tryUseMedkit,
 } from "@frontline/game-inventory";
 import {
@@ -41,6 +46,12 @@ import {
 } from "@frontline/game-renderer";
 import { SafeZoneController, type SafeZoneSnapshot } from "@frontline/game-safe-zone";
 import { IslandTerrain } from "@frontline/game-terrain";
+import {
+  type VehicleState,
+  findNearestVehicle,
+  spawnIslandVehicles,
+  stepVehiclePhysics,
+} from "@frontline/game-vehicles";
 import {
   type LoadoutState,
   createLoadoutState,
@@ -69,17 +80,37 @@ export interface WeaponHudSlot {
   readonly active: boolean;
 }
 
+export type TouchAction =
+  | "jump"
+  | "crouch"
+  | "prone"
+  | "reload"
+  | "interact"
+  | "medkit"
+  | "boost"
+  | "frag"
+  | "smoke"
+  | "camera"
+  | "backpack";
+
 export interface HudSnapshot {
   readonly phase: "menu" | "playing" | "paused" | "victory" | "eliminated";
+  readonly backpackOpen: boolean;
+  readonly touchControlsEnabled: boolean;
   readonly mapName: string;
   readonly mapHalfExtent: number;
   readonly health: number;
   readonly maxHealth: number;
   readonly armor: number;
   readonly maxArmor: number;
+  readonly boostLevel: number;
   readonly helmetTier: GearTier;
   readonly vestTier: GearTier;
+  readonly equippedScope: ScopeType;
   readonly medkits: number;
+  readonly energyDrinks: number;
+  readonly fragGrenades: number;
+  readonly smokeGrenades: number;
   readonly alive: boolean;
   readonly deploymentState: DeploymentState;
   readonly altitudeMeters: number;
@@ -108,9 +139,15 @@ export interface HudSnapshot {
   readonly outsideSafeZone: boolean;
   readonly safeZone: SafeZoneSnapshot;
   readonly nearbyLootLabel: string | null;
+  readonly nearbyVehicleLabel: string | null;
+  readonly inVehicle: boolean;
+  readonly vehicleLabel: string | null;
+  readonly vehicleSpeedKmh: number;
+  readonly vehicleFuel: number;
   readonly playerX: number;
   readonly playerZ: number;
   readonly playerYaw: number;
+  readonly headingDegrees: number;
   readonly hitMarker: "none" | "hit" | "kill";
   readonly damageFlash: number;
   readonly fps: number;
@@ -151,12 +188,17 @@ export class GameClient {
   private loadout: LoadoutState;
   private bots: TargetBotState[] = [];
   private lootItems: WorldLootItem[] = [];
+  private vehicles: VehicleState[] = [];
+  private activeVehicle: VehicleState | null = null;
   private safeZone: SafeZoneController;
 
   private phase: HudSnapshot["phase"] = "menu";
+  private backpackOpen = false;
+  private touchControlsEnabled: boolean;
   private seq = 0;
   private yaw = 0;
   private pitch = -0.25;
+  private freeLookYawOffset = 0;
   private crouchToggle = false;
   private proneToggle = false;
   private elapsedSeconds = 0;
@@ -166,6 +208,8 @@ export class GameClient {
   private readonly keys = new Set<string>();
   private firePressed = false;
   private aimPressed = false;
+  private virtualMoveX = 0;
+  private virtualMoveZ = 0;
 
   private kills = 0;
   private shotsFired = 0;
@@ -185,6 +229,8 @@ export class GameClient {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
+    this.touchControlsEnabled =
+      typeof window !== "undefined" && ("ontouchstart" in window || navigator.maxTouchPoints > 0);
     this.terrain = new IslandTerrain();
     this.arena = createSolsticeIslandArena(this.terrain);
     const { engine } = createBabylonEngine(canvas, "high");
@@ -198,11 +244,12 @@ export class GameClient {
     this.inventory = createInitialInventory();
     this.loadout = createLoadoutState(DEFAULT_WEAPONS);
     this.bots = this.spawnInitialBots();
+    this.vehicles = spawnIslandVehicles((x, z) => this.terrain.getWalkableGroundY(x, z));
     this.lootItems = spawnWorldLoot(
       this.rng,
       (x, z) => this.terrain.getWalkableGroundY(x, z),
       (x, z) => this.terrain.isWater(x, z),
-      32,
+      38,
       105,
     );
     this.safeZone = new SafeZoneController(135, this.rng);
@@ -215,15 +262,20 @@ export class GameClient {
       getRecoilPitchRad: () => this.loadout.recoilPitchRad,
       getAdsFovRad: () => {
         const cat = getActiveWeaponSlot(this.loadout).config.category;
-        return cat === "sniper_rifle" ? (26 * Math.PI) / 180 : (52 * Math.PI) / 180;
+        const scopeDeg = getScopeAdsFovDegrees(this.inventory.equippedScope);
+        const deg = cat === "sniper_rifle" ? Math.min(24, scopeDeg) : scopeDeg;
+        return (deg * Math.PI) / 180;
       },
+      getFreeLookYawOffset: () => this.freeLookYawOffset,
+      isInVehicle: () => this.activeVehicle !== null,
     });
-    // Start in TPS for Battle Royale drop & over-the-shoulder perspective (switchable to FPS with V)
+
     this.cameraManager.setMode("tps");
     this.renderer.setPlayerBodyVisible(true);
     void this.renderer.tryLoadExternalCharacterModel("/assets/characters/manifest.json");
     this.renderer.syncBots(this.bots);
     this.renderer.syncLoot(this.lootItems, 0);
+    this.renderer.syncVehicles(this.vehicles);
 
     this.snapshot = this.buildSnapshot();
     this.bindEvents();
@@ -244,8 +296,11 @@ export class GameClient {
     if (this.phase === "victory" || this.phase === "eliminated") {
       this.resetMatch();
     }
+    this.backpackOpen = false;
     this.phase = "playing";
-    this.requestPointerLockSafe();
+    if (!this.touchControlsEnabled) {
+      this.requestPointerLockSafe();
+    }
     this.emitSnapshot();
   }
 
@@ -260,16 +315,22 @@ export class GameClient {
     this.yaw = 0;
     this.pitch = 0;
     this.aircraftProgress = 1;
+    this.backpackOpen = false;
     this.phase = "playing";
-    this.requestPointerLockSafe();
+    if (!this.touchControlsEnabled) {
+      this.requestPointerLockSafe();
+    }
     this.emitSnapshot();
   }
 
   pause(): void {
     if (this.phase !== "playing") return;
     this.phase = "paused";
+    this.backpackOpen = false;
     this.firePressed = false;
     this.aimPressed = false;
+    this.virtualMoveX = 0;
+    this.virtualMoveZ = 0;
     this.keys.clear();
     if (document.pointerLockElement === this.canvas) {
       document.exitPointerLock();
@@ -277,9 +338,107 @@ export class GameClient {
     this.emitSnapshot();
   }
 
+  toggleBackpack(): void {
+    if (this.phase !== "playing") return;
+    this.backpackOpen = !this.backpackOpen;
+    if (this.backpackOpen && document.pointerLockElement === this.canvas) {
+      document.exitPointerLock();
+    } else if (!this.backpackOpen && !this.touchControlsEnabled) {
+      this.requestPointerLockSafe();
+    }
+    this.emitSnapshot();
+  }
+
+  setTouchControlsEnabled(enabled: boolean): void {
+    this.touchControlsEnabled = enabled;
+    this.emitSnapshot();
+  }
+
+  setVirtualMove(x: number, z: number): void {
+    this.virtualMoveX = Math.max(-1, Math.min(1, x));
+    this.virtualMoveZ = Math.max(-1, Math.min(1, z));
+  }
+
+  addVirtualLook(dx: number, dy: number): void {
+    if (this.phase !== "playing") return;
+    const sens = this.cameraManager.getSensitivity() * 1.45;
+    this.yaw += dx * sens;
+    this.pitch = Math.max(
+      (-82 * Math.PI) / 180,
+      Math.min((82 * Math.PI) / 180, this.pitch - dy * sens),
+    );
+  }
+
+  setVirtualFire(down: boolean): void {
+    this.audio.unlock();
+    this.firePressed = down;
+  }
+
+  setVirtualAim(down: boolean): void {
+    this.aimPressed = down;
+  }
+
+  triggerAction(action: TouchAction): void {
+    if (this.phase !== "playing") return;
+    this.audio.unlock();
+    switch (action) {
+      case "jump":
+        if (this.player.deploymentState === "aircraft") {
+          this.player.deploymentState = "freefall";
+        } else if (this.crouchToggle || this.proneToggle) {
+          this.crouchToggle = false;
+          this.proneToggle = false;
+        } else if (this.player.grounded) {
+          this.player.velocity = {
+            ...this.player.velocity,
+            y: DEFAULT_SIMULATION_CONFIG.movement.jumpVelocity,
+          };
+          this.player.grounded = false;
+        }
+        break;
+      case "crouch":
+        if (this.player.deploymentState === "ground" && !this.activeVehicle) {
+          this.crouchToggle = !this.crouchToggle;
+          if (this.crouchToggle) this.proneToggle = false;
+        }
+        break;
+      case "prone":
+        if (this.player.deploymentState === "ground" && !this.activeVehicle) {
+          this.proneToggle = !this.proneToggle;
+          if (this.proneToggle) this.crouchToggle = false;
+        }
+        break;
+      case "reload":
+        if (startReload(this.loadout)) this.audio.playReload();
+        break;
+      case "interact":
+        this.handleInteract();
+        break;
+      case "medkit":
+        if (tryUseMedkit(this.inventory, this.player)) this.audio.playReload();
+        break;
+      case "boost":
+        if (tryUseEnergyDrink(this.inventory)) this.audio.playReload();
+        break;
+      case "frag":
+        this.throwGrenade("frag");
+        break;
+      case "smoke":
+        this.throwGrenade("smoke");
+        break;
+      case "camera":
+        this.toggleCameraMode();
+        break;
+      case "backpack":
+        this.toggleBackpack();
+        break;
+    }
+    this.emitSnapshot();
+  }
+
   toggleCameraMode(): void {
     const mode = this.cameraManager.toggleMode();
-    this.renderer.setPlayerBodyVisible(mode === "tps");
+    this.renderer.setPlayerBodyVisible(mode === "tps" && this.activeVehicle === null);
     this.emitSnapshot();
   }
 
@@ -298,18 +457,24 @@ export class GameClient {
     this.emitSnapshot();
   }
 
+  selectWeaponSlot(index: number): void {
+    this.selectWeapon(index);
+  }
+
   resetMatch(): void {
+    this.activeVehicle = null;
     this.player = createPlayerState(asPlayerId("local-player"), "alpha", { x: -95, y: 66, z: -95 });
     this.player.deploymentState = "aircraft";
     this.inventory = createInitialInventory();
     this.loadout = createLoadoutState(DEFAULT_WEAPONS);
     this.renderer.setActiveWeaponVisual(getActiveWeaponSlot(this.loadout).config.category);
     this.bots = this.spawnInitialBots();
+    this.vehicles = spawnIslandVehicles((x, z) => this.terrain.getWalkableGroundY(x, z));
     this.lootItems = spawnWorldLoot(
       this.rng,
       (x, z) => this.terrain.getWalkableGroundY(x, z),
       (x, z) => this.terrain.isWater(x, z),
-      32,
+      38,
       105,
     );
     this.safeZone = new SafeZoneController(135, this.rng);
@@ -317,6 +482,8 @@ export class GameClient {
     this.zoneDamageAccum = 0;
     this.crouchToggle = false;
     this.proneToggle = false;
+    this.freeLookYawOffset = 0;
+    this.backpackOpen = false;
     this.yaw = Math.PI * 0.25;
     this.pitch = -0.25;
     this.kills = 0;
@@ -327,6 +494,7 @@ export class GameClient {
     this.damageFlash = 0;
     this.hitMarkerTimer = 0;
     this.hitMarkerKind = "none";
+    this.renderer.setPlayerBodyVisible(this.cameraManager.getMode() === "tps");
     this.emitSnapshot();
   }
 
@@ -380,10 +548,15 @@ export class GameClient {
   };
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
+    if (e.code === "Tab") {
+      e.preventDefault();
+    }
     this.keys.add(e.code);
 
     if (e.code === "Escape") {
-      if (this.phase === "playing") {
+      if (this.backpackOpen) {
+        this.toggleBackpack();
+      } else if (this.phase === "playing") {
         this.pause();
       } else if (this.phase === "paused") {
         this.deploy();
@@ -393,6 +566,12 @@ export class GameClient {
 
     if (this.phase !== "playing") return;
 
+    if (e.code === "Tab" || e.code === "KeyI") {
+      this.toggleBackpack();
+      return;
+    }
+    if (this.backpackOpen) return;
+
     if (e.code === "Space" && this.player.deploymentState === "aircraft") {
       this.player.deploymentState = "freefall";
       this.emitSnapshot();
@@ -401,23 +580,24 @@ export class GameClient {
 
     if (e.code === "KeyV") {
       this.toggleCameraMode();
-    } else if (e.code === "KeyC" && this.player.deploymentState === "ground") {
+    } else if (
+      e.code === "KeyC" &&
+      this.player.deploymentState === "ground" &&
+      !this.activeVehicle
+    ) {
       this.crouchToggle = !this.crouchToggle;
-      if (this.crouchToggle) {
-        this.proneToggle = false;
-      }
+      if (this.crouchToggle) this.proneToggle = false;
       this.emitSnapshot();
     } else if (
       (e.code === "KeyZ" || e.code === "KeyX") &&
-      this.player.deploymentState === "ground"
+      this.player.deploymentState === "ground" &&
+      !this.activeVehicle
     ) {
       this.proneToggle = !this.proneToggle;
-      if (this.proneToggle) {
-        this.crouchToggle = false;
-      }
+      if (this.proneToggle) this.crouchToggle = false;
       this.emitSnapshot();
     } else if (e.code === "KeyF" && this.player.deploymentState === "ground") {
-      this.tryPickupNearbyLoot();
+      this.handleInteract();
     } else if (
       (e.code === "KeyH" || e.code === "Digit4") &&
       this.player.deploymentState === "ground"
@@ -426,7 +606,31 @@ export class GameClient {
         this.audio.playReload();
         this.emitSnapshot();
       }
-    } else if (e.code === "KeyR" && this.player.deploymentState === "ground") {
+    } else if (
+      (e.code === "KeyB" || e.code === "Digit5") &&
+      this.player.deploymentState === "ground"
+    ) {
+      if (tryUseEnergyDrink(this.inventory)) {
+        this.audio.playReload();
+        this.emitSnapshot();
+      }
+    } else if (
+      e.code === "KeyG" &&
+      this.player.deploymentState === "ground" &&
+      !this.activeVehicle
+    ) {
+      this.throwGrenade("frag");
+    } else if (
+      e.code === "KeyT" &&
+      this.player.deploymentState === "ground" &&
+      !this.activeVehicle
+    ) {
+      this.throwGrenade("smoke");
+    } else if (
+      e.code === "KeyR" &&
+      this.player.deploymentState === "ground" &&
+      !this.activeVehicle
+    ) {
       if (startReload(this.loadout)) {
         this.audio.playReload();
         this.emitSnapshot();
@@ -445,10 +649,15 @@ export class GameClient {
   };
 
   private readonly onMouseMove = (e: MouseEvent): void => {
-    if (this.phase !== "playing") return;
+    if (this.phase !== "playing" || this.backpackOpen) return;
     if (document.pointerLockElement !== this.canvas) return;
     const sens = this.cameraManager.getSensitivity();
-    this.yaw += e.movementX * sens;
+    const freeLook = this.keys.has("AltLeft") || this.keys.has("AltRight");
+    if (freeLook) {
+      this.freeLookYawOffset += e.movementX * sens;
+    } else {
+      this.yaw += e.movementX * sens;
+    }
     this.pitch = Math.max(
       (-82 * Math.PI) / 180,
       Math.min((82 * Math.PI) / 180, this.pitch - e.movementY * sens),
@@ -456,9 +665,9 @@ export class GameClient {
   };
 
   private readonly onMouseDown = (e: MouseEvent): void => {
-    if (this.phase !== "playing") return;
+    if (this.phase !== "playing" || this.backpackOpen) return;
     this.audio.unlock();
-    if (document.pointerLockElement !== this.canvas) {
+    if (!this.touchControlsEnabled && document.pointerLockElement !== this.canvas) {
       this.requestPointerLockSafe();
     }
     if (e.button === 0) {
@@ -477,7 +686,7 @@ export class GameClient {
   };
 
   private readonly onWheel = (e: WheelEvent): void => {
-    if (this.phase !== "playing") return;
+    if (this.phase !== "playing" || this.backpackOpen) return;
     const delta = e.deltaY > 0 ? 1 : -1;
     const next =
       (this.loadout.activeIndex + delta + this.loadout.slots.length) % this.loadout.slots.length;
@@ -489,7 +698,12 @@ export class GameClient {
   };
 
   private readonly onPointerLockChange = (): void => {
-    if (this.phase === "playing" && document.pointerLockElement !== this.canvas) {
+    if (
+      this.phase === "playing" &&
+      !this.backpackOpen &&
+      !this.touchControlsEnabled &&
+      document.pointerLockElement !== this.canvas
+    ) {
       this.pause();
     }
   };
@@ -502,6 +716,88 @@ export class GameClient {
     }
   }
 
+  private handleInteract(): void {
+    if (this.activeVehicle) {
+      // Exit vehicle to the left side
+      const v = this.activeVehicle;
+      v.driverId = null;
+      this.activeVehicle = null;
+      const exitX = v.position.x - Math.cos(v.yaw) * 2.3;
+      const exitZ = v.position.z + Math.sin(v.yaw) * 2.3;
+      this.player.position = {
+        x: exitX,
+        y: this.terrain.getWalkableGroundY(exitX, exitZ),
+        z: exitZ,
+      };
+      this.renderer.setPlayerBodyVisible(this.cameraManager.getMode() === "tps");
+      this.emitSnapshot();
+      return;
+    }
+
+    // Priority 1: Enter nearby vehicle
+    const nearestVeh = findNearestVehicle(this.player.position, this.vehicles);
+    if (nearestVeh && !nearestVeh.driverId) {
+      nearestVeh.driverId = this.player.id;
+      this.activeVehicle = nearestVeh;
+      this.crouchToggle = false;
+      this.proneToggle = false;
+      this.cameraManager.setMode("tps");
+      this.renderer.setPlayerBodyVisible(false);
+      this.emitSnapshot();
+      return;
+    }
+
+    // Priority 2: Pick up nearby loot
+    this.tryPickupNearbyLoot();
+  }
+
+  private throwGrenade(kind: "frag" | "smoke"): void {
+    if (kind === "frag") {
+      if (this.inventory.fragGrenades <= 0) return;
+      this.inventory.fragGrenades -= 1;
+    } else {
+      if (this.inventory.smokeGrenades <= 0) return;
+      this.inventory.smokeGrenades -= 1;
+    }
+
+    const dir = getLookDirection(this.yaw, Math.max(-0.1, this.pitch + 0.12));
+    const throwDist = 17;
+    const landX = this.player.position.x + dir.x * throwDist;
+    const landZ = this.player.position.z + dir.z * throwDist;
+    const landPos = { x: landX, y: this.terrain.getWalkableGroundY(landX, landZ), z: landZ };
+
+    if (kind === "smoke") {
+      this.renderer.spawnSmokeCloud(landPos);
+      this.audio.playReload();
+    } else {
+      this.renderer.spawnExplosion(landPos);
+      this.audio.playShot("sniper_rifle");
+      for (const bot of this.bots) {
+        if (!bot.alive) continue;
+        const dist = vec3Distance(bot.position, landPos);
+        if (dist <= 9.5) {
+          const blastDmg = Math.round(95 * (1 - dist / 10.5));
+          const res = applyDamageWithArmor(bot, blastDmg);
+          bot.hitFlashTimer = 0.2;
+          if (res.killed) {
+            this.kills += 1;
+            this.hitMarkerKind = "kill";
+            this.hitMarkerTimer = 0.3;
+            this.pushKillFeed("You", bot.name, "Frag Grenade", false);
+            if (this.getAliveBotsCount() === 0) {
+              this.placement = 1;
+              this.phase = "victory";
+              if (document.pointerLockElement === this.canvas) {
+                document.exitPointerLock();
+              }
+            }
+          }
+        }
+      }
+    }
+    this.emitSnapshot();
+  }
+
   private tryPickupNearbyLoot(): void {
     const nearest = findNearestLoot(this.player.position, this.lootItems);
     if (!nearest) return;
@@ -510,8 +806,15 @@ export class GameClient {
 
     if (item.kind === "medkit") {
       tryAddMedkit(this.inventory, item.amount);
+    } else if (item.kind === "energy_drink") {
+      tryAddEnergyDrink(this.inventory, item.amount);
     } else if (item.kind === "ammo") {
       getActiveWeaponSlot(this.loadout).reserveAmmo += item.amount;
+    } else if (item.kind === "grenade") {
+      this.inventory.fragGrenades += 1;
+      this.inventory.smokeGrenades += 1;
+    } else if (item.kind === "scope" && item.scope) {
+      this.inventory.equippedScope = item.scope;
     } else if (item.kind === "armor") {
       if (item.tier >= this.inventory.vestTier) {
         this.inventory.vestTier = item.tier;
@@ -560,6 +863,13 @@ export class GameClient {
       this.elapsedSeconds += dtSeconds;
       this.perf.recordFrame(deltaMs);
 
+      // Smoothly return free-look offset to 0 when Alt is released
+      const freeLookHeld = this.keys.has("AltLeft") || this.keys.has("AltRight");
+      if (!freeLookHeld && Math.abs(this.freeLookYawOffset) > 0.001) {
+        this.freeLookYawOffset *= Math.max(0, 1 - dtSeconds * 12);
+        if (Math.abs(this.freeLookYawOffset) < 0.002) this.freeLookYawOffset = 0;
+      }
+
       if (this.phase === "playing") {
         this.simLoop.advance(dtSeconds, (fixedDt) => {
           this.stepSimulation(fixedDt);
@@ -574,6 +884,7 @@ export class GameClient {
         true,
       );
       this.renderer.syncLoot(this.lootItems, this.elapsedSeconds);
+      this.renderer.syncVehicles(this.vehicles);
       this.renderer.syncParachute(this.player.deploymentState === "parachuting");
       this.renderer.stepEffects(dtSeconds);
       this.cameraManager.update(dtSeconds);
@@ -634,13 +945,15 @@ export class GameClient {
       this.damageFlash = Math.max(0, this.damageFlash - dtSeconds * 2.4);
     }
 
+    // Boost passive health regen & sprint multiplier
+    stepBoostDecayAndHeal(this.inventory, this.player, dtSeconds);
+
     // Aircraft flight across Solstice Island (-95,-95) -> (+95,+95)
     if (this.aircraftProgress < 1) {
       this.aircraftProgress = Math.min(1, this.aircraftProgress + dtSeconds / 16);
       const ax = -95 + this.aircraftProgress * 190;
       const az = -95 + this.aircraftProgress * 190;
-      const aircraftPos = { x: ax, y: 68, z: az };
-      this.renderer.syncAircraft(aircraftPos, Math.PI * 0.25, true);
+      this.renderer.syncAircraft({ x: ax, y: 68, z: az }, Math.PI * 0.25, true);
 
       if (this.player.deploymentState === "aircraft") {
         this.player.position = { x: ax, y: 65, z: az };
@@ -672,100 +985,124 @@ export class GameClient {
       }
     }
 
-    // Player movement & combat
-    const moveZ =
+    const kbZ =
       (this.keys.has("KeyW") || this.keys.has("ArrowUp") ? 1 : 0) -
       (this.keys.has("KeyS") || this.keys.has("ArrowDown") ? 1 : 0);
-    const moveX =
+    const kbX =
       (this.keys.has("KeyD") || this.keys.has("ArrowRight") ? 1 : 0) -
       (this.keys.has("KeyA") || this.keys.has("ArrowLeft") ? 1 : 0);
+    const moveZ = Math.max(-1, Math.min(1, kbZ + this.virtualMoveZ));
+    const moveX = Math.max(-1, Math.min(1, kbX + this.virtualMoveX));
 
-    if (this.keys.has("Space") && (this.proneToggle || this.crouchToggle)) {
-      this.proneToggle = false;
-      this.crouchToggle = false;
-    }
-
-    const sprintingKey = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
-    if (sprintingKey && moveZ > 0.1 && (this.crouchToggle || this.proneToggle)) {
-      this.crouchToggle = false;
-      this.proneToggle = false;
-    }
-
-    this.seq += 1;
-    const input: PlayerInputCommand = {
-      seq: this.seq,
-      moveX,
-      moveZ,
-      yaw: this.yaw,
-      pitch: this.pitch,
-      jump: this.keys.has("Space") && !this.crouchToggle && !this.proneToggle,
-      sprint: sprintingKey,
-      crouch: this.crouchToggle || this.keys.has("ControlLeft"),
-      prone: this.proneToggle,
-      fire: this.firePressed,
-      aim: this.aimPressed,
-      reload: false,
-    };
-
-    stepPlayerMovement(
-      this.player,
-      input,
-      dtSeconds,
-      DEFAULT_SIMULATION_CONFIG.movement,
-      this.arena.colliders,
-      (x, z) => this.terrain.getWalkableGroundY(x, z),
-    );
-
-    stepWeaponTimers(this.loadout, dtSeconds);
-
-    if (this.player.deploymentState === "ground") {
-      const moving = Math.hypot(moveX, moveZ) > 0.1;
-      const shot = tryFireWeapon(
-        this.loadout,
-        this.firePressed,
-        this.player.aiming,
-        moving,
-        this.rng,
+    if (this.activeVehicle) {
+      stepVehiclePhysics(
+        this.activeVehicle,
+        { throttle: moveZ, steer: moveX, brake: this.keys.has("Space") },
+        dtSeconds,
+        this.arena.colliders,
+        (x, z) => this.terrain.getWalkableGroundY(x, z),
       );
-      if (shot.emptyClick) {
-        this.audio.playEmptyClick();
-        if (startReload(this.loadout)) {
-          this.audio.playReload();
-        }
-      } else if (shot.fired) {
-        this.shotsFired += 1;
-        this.audio.playShot(shot.weapon.category);
-        const eye = getPlayerEyePosition(this.player, DEFAULT_SIMULATION_CONFIG.movement);
-        const dir = getLookDirection(
-          this.player.yaw + shot.spreadYawRad,
-          this.player.pitch + this.loadout.recoilPitchRad * 0.35 + shot.spreadPitchRad,
+      this.player.position = { ...this.activeVehicle.position };
+      this.player.yaw = this.activeVehicle.yaw;
+      this.yaw = this.activeVehicle.yaw;
+    } else {
+      if (this.keys.has("Space") && (this.proneToggle || this.crouchToggle)) {
+        this.proneToggle = false;
+        this.crouchToggle = false;
+      }
+
+      const sprintingKey = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+      if (sprintingKey && moveZ > 0.1 && (this.crouchToggle || this.proneToggle)) {
+        this.crouchToggle = false;
+        this.proneToggle = false;
+      }
+
+      this.seq += 1;
+      const input: PlayerInputCommand = {
+        seq: this.seq,
+        moveX,
+        moveZ,
+        yaw: this.yaw,
+        pitch: this.pitch,
+        jump: this.keys.has("Space") && !this.crouchToggle && !this.proneToggle,
+        sprint: sprintingKey,
+        crouch: this.crouchToggle || this.keys.has("ControlLeft"),
+        prone: this.proneToggle,
+        fire: this.firePressed,
+        aim: this.aimPressed,
+        reload: false,
+      };
+
+      stepPlayerMovement(
+        this.player,
+        input,
+        dtSeconds,
+        DEFAULT_SIMULATION_CONFIG.movement,
+        this.arena.colliders,
+        (x, z) => this.terrain.getWalkableGroundY(x, z),
+      );
+
+      stepWeaponTimers(this.loadout, dtSeconds);
+
+      if (this.player.deploymentState === "ground" && !this.backpackOpen) {
+        const moving = Math.hypot(moveX, moveZ) > 0.1;
+        const shot = tryFireWeapon(
+          this.loadout,
+          this.firePressed,
+          this.player.aiming,
+          moving,
+          this.rng,
         );
-        const outcome = resolveHitscanShot(eye, dir, shot.weapon, this.arena.colliders, this.bots);
-        this.renderer.spawnTracer({ x: eye.x, y: eye.y - 0.1, z: eye.z }, outcome.endPoint, false);
+        if (shot.emptyClick) {
+          this.audio.playEmptyClick();
+          if (startReload(this.loadout)) {
+            this.audio.playReload();
+          }
+        } else if (shot.fired) {
+          this.shotsFired += 1;
+          this.audio.playShot(shot.weapon.category);
+          const eye = getPlayerEyePosition(this.player, DEFAULT_SIMULATION_CONFIG.movement);
+          const dir = getLookDirection(
+            this.player.yaw + shot.spreadYawRad,
+            this.player.pitch + this.loadout.recoilPitchRad * 0.35 + shot.spreadPitchRad,
+          );
+          const outcome = resolveHitscanShot(
+            eye,
+            dir,
+            shot.weapon,
+            this.arena.colliders,
+            this.bots,
+          );
+          this.renderer.spawnTracer(
+            { x: eye.x, y: eye.y - 0.1, z: eye.z },
+            outcome.endPoint,
+            false,
+          );
 
-        if (outcome.hitTargetId) {
-          this.shotsHit += 1;
-          this.hitMarkerKind = outcome.killed ? "kill" : "hit";
-          this.hitMarkerTimer = outcome.killed ? 0.25 : 0.14;
-          this.audio.playHitMarker(outcome.killed, outcome.headshot);
+          if (outcome.hitTargetId) {
+            this.shotsHit += 1;
+            this.hitMarkerKind = outcome.killed ? "kill" : "hit";
+            this.hitMarkerTimer = outcome.killed ? 0.25 : 0.14;
+            this.audio.playHitMarker(outcome.killed, outcome.headshot);
 
-          if (outcome.killed) {
-            this.kills += 1;
-            this.pushKillFeed(
-              "You",
-              outcome.hitTargetName ?? "Rival",
-              shot.weapon.name,
-              outcome.headshot,
-            );
-            if (this.getAliveBotsCount() === 0) {
-              this.placement = 1;
-              this.phase = "victory";
-              if (document.pointerLockElement === this.canvas) {
-                document.exitPointerLock();
+            if (outcome.killed) {
+              this.kills += 1;
+              this.pushKillFeed(
+                "You",
+                outcome.hitTargetName ?? "Rival",
+                shot.weapon.name,
+                outcome.headshot,
+              );
+              if (this.getAliveBotsCount() === 0) {
+                this.placement = 1;
+                this.phase = "victory";
+                if (document.pointerLockElement === this.canvas) {
+                  document.exitPointerLock();
+                }
               }
             }
+            this.emitSnapshot();
           }
-          this.emitSnapshot();
         }
       }
     }
@@ -802,7 +1139,6 @@ export class GameClient {
       }
       if (!bot.alive) continue;
 
-      // Move toward safe zone if outside, otherwise patrol around home position
       if (!this.safeZone.isInside(bot.position)) {
         const toCenterX = zone.currentCenterX - bot.position.x;
         const toCenterZ = zone.currentCenterZ - bot.position.z;
@@ -882,21 +1218,35 @@ export class GameClient {
     const aliveBots = this.getAliveBotsCount();
     const groundY = this.terrain.getWalkableGroundY(this.player.position.x, this.player.position.z);
     const nearbyLoot =
-      this.player.deploymentState === "ground"
+      this.player.deploymentState === "ground" && !this.activeVehicle
         ? findNearestLoot(this.player.position, this.lootItems)
         : null;
+    const nearbyVeh =
+      this.player.deploymentState === "ground" && !this.activeVehicle
+        ? findNearestVehicle(this.player.position, this.vehicles)
+        : null;
+
+    const rawDeg = (((this.yaw + this.freeLookYawOffset) * 180) / Math.PI) % 360;
+    const headingDegrees = Math.round((rawDeg + 360) % 360);
 
     return {
       phase: this.phase,
+      backpackOpen: this.backpackOpen,
+      touchControlsEnabled: this.touchControlsEnabled,
       mapName: this.arena.name,
       mapHalfExtent: this.arena.halfExtent,
-      health: this.player.health,
+      health: Math.round(this.player.health),
       maxHealth: this.player.maxHealth,
       armor: this.player.armor,
       maxArmor: this.player.maxArmor,
+      boostLevel: Math.round(this.inventory.boostLevel),
       helmetTier: this.inventory.helmetTier,
       vestTier: this.inventory.vestTier,
+      equippedScope: this.inventory.equippedScope,
       medkits: this.inventory.medkits,
+      energyDrinks: this.inventory.energyDrinks,
+      fragGrenades: this.inventory.fragGrenades,
+      smokeGrenades: this.inventory.smokeGrenades,
       alive: this.player.alive,
       deploymentState: this.player.deploymentState,
       altitudeMeters: Math.max(0, Math.round(this.player.position.y - groundY)),
@@ -933,9 +1283,17 @@ export class GameClient {
         this.player.deploymentState === "ground" && !this.safeZone.isInside(this.player.position),
       safeZone: this.safeZone.getSnapshot(),
       nearbyLootLabel: nearbyLoot?.label ?? null,
+      nearbyVehicleLabel: nearbyVeh?.label ?? null,
+      inVehicle: this.activeVehicle !== null,
+      vehicleLabel: this.activeVehicle?.label ?? null,
+      vehicleSpeedKmh: this.activeVehicle
+        ? Math.round(Math.abs(this.activeVehicle.speed) * 3.6)
+        : 0,
+      vehicleFuel: this.activeVehicle ? Math.round(this.activeVehicle.fuel) : 0,
       playerX: this.player.position.x,
       playerZ: this.player.position.z,
       playerYaw: this.player.yaw,
+      headingDegrees,
       hitMarker: this.hitMarkerKind,
       damageFlash: this.damageFlash,
       fps: this.perf.getSnapshot().fps,

@@ -13,6 +13,7 @@
     { "path": "../../packages/game-core" },
     { "path": "../../packages/game-entities" },
     { "path": "../../packages/game-loot" },
-    { "path": "../../packages/game-terrain" }
+    { "path": "../../packages/game-terrain" },
+    { "path": "../../packages/game-vehicles" }
   ]
 }

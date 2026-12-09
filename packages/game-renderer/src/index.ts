@@ -28,6 +28,7 @@ import {
 import type { ArenaDefinition, TargetBotState } from "@frontline/game-entities";
 import type { WorldLootItem } from "@frontline/game-loot";
 import type { IslandTerrain } from "@frontline/game-terrain";
+import type { VehicleState } from "@frontline/game-vehicles";
 import type { Vec3Like, WeaponCategory } from "@frontline/shared-types";
 
 export type GraphicsQualityPreset = "low" | "medium" | "high" | "ultra";
@@ -128,6 +129,13 @@ interface TracerEntry {
   remainingSeconds: number;
 }
 
+interface EffectEntry {
+  readonly mesh: Mesh;
+  remainingSeconds: number;
+  readonly totalSeconds: number;
+  readonly expandRate: number;
+}
+
 export class TacticalArenaRenderer {
   readonly scene: Scene;
   readonly playerBodyRoot: TransformNode;
@@ -137,7 +145,9 @@ export class TacticalArenaRenderer {
   private readonly sunLight: DirectionalLight;
   private readonly botVisuals = new Map<string, BotVisual>();
   private readonly lootVisuals = new Map<string, Mesh>();
+  private readonly vehicleVisuals = new Map<string, TransformNode>();
   private readonly tracers: TracerEntry[] = [];
+  private readonly areaEffects: EffectEntry[] = [];
   private readonly muzzleFlashMesh: Mesh;
   private readonly muzzleLight: PointLight;
   private readonly weaponParts = new Map<WeaponCategory, TransformNode>();
@@ -186,6 +196,7 @@ export class TacticalArenaRenderer {
 
     if (terrain) {
       this.buildIslandTerrain(terrain);
+      this.buildIslandFoliageAndRocks(terrain, arena);
     } else {
       this.buildGround(arena);
     }
@@ -267,6 +278,202 @@ export class TacticalArenaRenderer {
     waterMat.specularColor = new Color3(0.4, 0.55, 0.65);
     waterMat.alpha = 0.86;
     water.material = waterMat;
+  }
+
+  private buildIslandFoliageAndRocks(terrain: IslandTerrain, arena: ArenaDefinition): void {
+    const trunkMat = new PBRMetallicRoughnessMaterial("tree-trunk-mat", this.scene);
+    trunkMat.baseColor = new Color3(0.32, 0.22, 0.14);
+    trunkMat.roughness = 0.92;
+    trunkMat.metallic = 0.02;
+
+    const leafMat = new PBRMetallicRoughnessMaterial("tree-leaf-mat", this.scene);
+    leafMat.baseColor = new Color3(0.14, 0.3, 0.14);
+    leafMat.roughness = 0.85;
+    leafMat.metallic = 0.02;
+
+    const rockMat = new PBRMetallicRoughnessMaterial("boulder-mat", this.scene);
+    rockMat.baseColor = new Color3(0.42, 0.43, 0.41);
+    rockMat.roughness = 0.9;
+    rockMat.metallic = 0.05;
+
+    // Deterministic scatter of 44 pine trees & 24 boulders across Solstice Island
+    for (let i = 0; i < 68; i += 1) {
+      const angle = i * 2.39996; // Golden angle
+      const dist = 16 + Math.sqrt((i + 1) / 68) * 102;
+      const x = Math.cos(angle) * dist;
+      const z = Math.sin(angle) * dist;
+      if (terrain.isWater(x, z)) continue;
+
+      // Avoid placing directly inside compound blocks
+      const tooClose = arena.blocks.some(
+        (b) =>
+          Math.abs(b.center.x - x) < b.size.x * 0.65 + 2.5 &&
+          Math.abs(b.center.z - z) < b.size.z * 0.65 + 2.5,
+      );
+      if (tooClose) continue;
+
+      const y = terrain.getHeightAt(x, z);
+      if (i % 3 === 0) {
+        // Tactical boulder
+        const scale = 1.1 + (i % 4) * 0.45;
+        const rock = MeshBuilder.CreatePolyhedron(
+          `rock-${i}`,
+          { type: 1, size: scale * 0.65 },
+          this.scene,
+        );
+        rock.position.set(x, y + scale * 0.28, z);
+        rock.scaling.set(1.2, 0.72, 1.0);
+        rock.rotation.y = angle;
+        rock.material = rockMat;
+        rock.receiveShadows = true;
+        this.shadowGenerator?.addShadowCaster(rock);
+      } else {
+        // Pine tree
+        const treeRoot = new TransformNode(`tree-${i}`, this.scene);
+        treeRoot.position.set(x, y, z);
+
+        const trunk = MeshBuilder.CreateCylinder(
+          `trunk-${i}`,
+          { diameterTop: 0.24, diameterBottom: 0.42, height: 2.8, tessellation: 7 },
+          this.scene,
+        );
+        trunk.position.y = 1.4;
+        trunk.parent = treeRoot;
+        trunk.material = trunkMat;
+
+        const crown1 = MeshBuilder.CreateCylinder(
+          `crown1-${i}`,
+          { diameterTop: 0.1, diameterBottom: 2.9, height: 3.6, tessellation: 7 },
+          this.scene,
+        );
+        crown1.position.y = 3.6;
+        crown1.parent = treeRoot;
+        crown1.material = leafMat;
+
+        const crown2 = MeshBuilder.CreateCylinder(
+          `crown2-${i}`,
+          { diameterTop: 0.05, diameterBottom: 2.1, height: 2.8, tessellation: 7 },
+          this.scene,
+        );
+        crown2.position.y = 5.3;
+        crown2.parent = treeRoot;
+        crown2.material = leafMat;
+
+        this.shadowGenerator?.addShadowCaster(crown1);
+      }
+    }
+  }
+
+  syncVehicles(vehicles: readonly VehicleState[]): void {
+    for (const v of vehicles) {
+      let node = this.vehicleVisuals.get(v.id);
+      if (!node) {
+        node = new TransformNode(`veh-${v.id}`, this.scene);
+        const bodyMat = new PBRMetallicRoughnessMaterial(`veh-mat-${v.id}`, this.scene);
+        bodyMat.baseColor =
+          v.kind === "jeep" ? new Color3(0.24, 0.3, 0.2) : new Color3(0.55, 0.42, 0.2);
+        bodyMat.roughness = 0.55;
+        bodyMat.metallic = 0.35;
+
+        const tireMat = new PBRMetallicRoughnessMaterial(`veh-tire-${v.id}`, this.scene);
+        tireMat.baseColor = new Color3(0.1, 0.1, 0.11);
+        tireMat.roughness = 0.9;
+
+        const chassis = MeshBuilder.CreateBox(
+          `veh-ch-${v.id}`,
+          {
+            width: v.kind === "jeep" ? 2.1 : 1.75,
+            height: 0.8,
+            depth: v.kind === "jeep" ? 4.2 : 3.5,
+          },
+          this.scene,
+        );
+        chassis.position.y = 0.72;
+        chassis.parent = node;
+        chassis.material = bodyMat;
+        this.shadowGenerator?.addShadowCaster(chassis);
+
+        const cabin = MeshBuilder.CreateBox(
+          `veh-cab-${v.id}`,
+          {
+            width: v.kind === "jeep" ? 1.9 : 1.45,
+            height: 0.75,
+            depth: v.kind === "jeep" ? 2.1 : 1.5,
+          },
+          this.scene,
+        );
+        cabin.position.set(0, 1.42, -0.25);
+        cabin.parent = node;
+        cabin.material = bodyMat;
+        this.shadowGenerator?.addShadowCaster(cabin);
+
+        const wheelCoords: readonly (readonly [number, number])[] = [
+          [-0.95, 1.35],
+          [0.95, 1.35],
+          [-0.95, -1.35],
+          [0.95, -1.35],
+        ];
+        for (let wi = 0; wi < wheelCoords.length; wi += 1) {
+          const coord = wheelCoords[wi];
+          if (!coord) continue;
+          const wheel = MeshBuilder.CreateCylinder(
+            `veh-w-${v.id}-${wi}`,
+            { diameter: 0.78, height: 0.34, tessellation: 12 },
+            this.scene,
+          );
+          wheel.rotation.z = Math.PI / 2;
+          wheel.position.set(coord[0], 0.39, coord[1]);
+          wheel.parent = node;
+          wheel.material = tireMat;
+        }
+
+        this.vehicleVisuals.set(v.id, node);
+      }
+
+      node.setEnabled(v.health > 0);
+      node.position.set(v.position.x, v.position.y, v.position.z);
+      node.rotation.y = v.yaw;
+    }
+  }
+
+  spawnExplosion(position: Vec3Like): void {
+    const sphere = MeshBuilder.CreateSphere(
+      `explosion-${Date.now()}-${Math.random()}`,
+      { diameter: 1.8, segments: 10 },
+      this.scene,
+    );
+    sphere.position.set(position.x, position.y + 0.8, position.z);
+    const mat = new StandardMaterial(`exp-mat-${Date.now()}`, this.scene);
+    mat.emissiveColor = new Color3(1.0, 0.45, 0.1);
+    mat.diffuseColor = new Color3(1.0, 0.65, 0.15);
+    mat.alpha = 0.85;
+    sphere.material = mat;
+    this.areaEffects.push({
+      mesh: sphere,
+      remainingSeconds: 0.45,
+      totalSeconds: 0.45,
+      expandRate: 14,
+    });
+  }
+
+  spawnSmokeCloud(position: Vec3Like): void {
+    const cloud = MeshBuilder.CreateSphere(
+      `smoke-${Date.now()}-${Math.random()}`,
+      { diameter: 2.6, segments: 12 },
+      this.scene,
+    );
+    cloud.position.set(position.x, position.y + 1.6, position.z);
+    const mat = new StandardMaterial(`smoke-mat-${Date.now()}`, this.scene);
+    mat.diffuseColor = new Color3(0.82, 0.85, 0.88);
+    mat.emissiveColor = new Color3(0.35, 0.38, 0.42);
+    mat.alpha = 0.72;
+    cloud.material = mat;
+    this.areaEffects.push({
+      mesh: cloud,
+      remainingSeconds: 11.0,
+      totalSeconds: 11.0,
+      expandRate: 0.45,
+    });
   }
 
   private buildSafeZoneWall(): Mesh {
@@ -358,9 +565,12 @@ export class TacticalArenaRenderer {
   syncLoot(items: readonly WorldLootItem[], timeSeconds: number): void {
     const colorMap: Record<WorldLootItem["kind"], Color3> = {
       medkit: new Color3(0.2, 0.92, 0.45),
+      energy_drink: new Color3(0.15, 0.85, 0.95),
       armor: new Color3(0.25, 0.62, 1.0),
       helmet: new Color3(0.98, 0.78, 0.2),
       ammo: new Color3(0.95, 0.45, 0.2),
+      grenade: new Color3(0.92, 0.24, 0.35),
+      scope: new Color3(0.75, 0.45, 1.0),
     };
 
     for (const item of items) {
@@ -1065,6 +1275,23 @@ export class TacticalArenaRenderer {
         this.tracers.splice(i, 1);
       }
     }
+
+    for (let i = this.areaEffects.length - 1; i >= 0; i -= 1) {
+      const fx = this.areaEffects[i];
+      if (!fx) continue;
+      fx.remainingSeconds -= dtSeconds;
+      if (fx.remainingSeconds <= 0) {
+        fx.mesh.dispose();
+        this.areaEffects.splice(i, 1);
+      } else {
+        const s = fx.mesh.scaling.x + fx.expandRate * dtSeconds;
+        fx.mesh.scaling.set(Math.min(4.8, s), Math.min(3.5, s * 0.85), Math.min(4.8, s));
+        const mat = fx.mesh.material as StandardMaterial | null;
+        if (mat) {
+          mat.alpha = Math.max(0.05, (fx.remainingSeconds / fx.totalSeconds) * 0.75);
+        }
+      }
+    }
   }
 
   render(): void {
@@ -1078,6 +1305,10 @@ export class TacticalArenaRenderer {
       t.mesh.dispose();
     }
     this.tracers.length = 0;
+    for (const fx of this.areaEffects) {
+      fx.mesh.dispose();
+    }
+    this.areaEffects.length = 0;
     this.scene.dispose();
   }
 }

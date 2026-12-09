@@ -28,6 +28,23 @@ export function App(): JSX.Element {
   );
 }
 
+function getCardinalLabel(deg: number): string {
+  const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"] as const;
+  return dirs[Math.round(deg / 45) % 8] ?? "N";
+}
+
+function CompassBar({ headingDegrees }: { readonly headingDegrees: number }): JSX.Element {
+  return (
+    <div className="compass-bar" aria-label="Tactical compass">
+      <span className="compass-side">{getCardinalLabel((headingDegrees + 315) % 360)}</span>
+      <span className="compass-center">
+        <strong>{getCardinalLabel(headingDegrees)}</strong> {headingDegrees}°
+      </span>
+      <span className="compass-side">{getCardinalLabel((headingDegrees + 45) % 360)}</span>
+    </div>
+  );
+}
+
 function Minimap({ hud }: { readonly hud: HudSnapshot }): JSX.Element {
   const size = 144;
   const half = size / 2;
@@ -47,7 +64,6 @@ function Minimap({ hud }: { readonly hud: HudSnapshot }): JSX.Element {
           stroke="#b9a477"
           strokeWidth="3"
         />
-        {/* Shrinking Blue Zone */}
         <circle
           cx={toMapX(hud.safeZone.currentCenterX)}
           cy={toMapY(hud.safeZone.currentCenterZ)}
@@ -56,7 +72,6 @@ function Minimap({ hud }: { readonly hud: HudSnapshot }): JSX.Element {
           stroke="#38bdf8"
           strokeWidth="2"
         />
-        {/* Next Safe Zone */}
         <circle
           cx={toMapX(hud.safeZone.targetCenterX)}
           cy={toMapY(hud.safeZone.targetCenterZ)}
@@ -66,7 +81,6 @@ function Minimap({ hud }: { readonly hud: HudSnapshot }): JSX.Element {
           strokeWidth="1.2"
           strokeDasharray="3 3"
         />
-        {/* Player marker */}
         <g
           transform={`translate(${toMapX(hud.playerX)}, ${toMapY(hud.playerZ)}) rotate(${(hud.playerYaw * 180) / Math.PI})`}
         >
@@ -86,32 +100,160 @@ function Minimap({ hud }: { readonly hud: HudSnapshot }): JSX.Element {
   );
 }
 
+function MobileTouchOverlay({ client }: { readonly client: GameClient }): JSX.Element {
+  const joyOrigin = useRef<{ x: number; y: number } | null>(null);
+  const lookLast = useRef<{ x: number; y: number } | null>(null);
+
+  return (
+    <div className="touch-layer" aria-label="Mobile touch controls">
+      <div
+        className="touch-joystick"
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          joyOrigin.current = { x: e.clientX, y: e.clientY };
+        }}
+        onPointerMove={(e) => {
+          if (!joyOrigin.current) return;
+          const dx = (e.clientX - joyOrigin.current.x) / 48;
+          const dy = (joyOrigin.current.y - e.clientY) / 48;
+          client.setVirtualMove(dx, dy);
+        }}
+        onPointerUp={() => {
+          joyOrigin.current = null;
+          client.setVirtualMove(0, 0);
+        }}
+      >
+        <span>MOVE</span>
+      </div>
+
+      <div
+        className="touch-look-pad"
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          lookLast.current = { x: e.clientX, y: e.clientY };
+        }}
+        onPointerMove={(e) => {
+          if (!lookLast.current) return;
+          client.addVirtualLook(e.clientX - lookLast.current.x, e.clientY - lookLast.current.y);
+          lookLast.current = { x: e.clientX, y: e.clientY };
+        }}
+        onPointerUp={() => {
+          lookLast.current = null;
+        }}
+      />
+
+      <div className="touch-actions">
+        <button
+          type="button"
+          className="touch-btn touch-btn--fire"
+          onPointerDown={() => {
+            client.setVirtualFire(true);
+          }}
+          onPointerUp={() => {
+            client.setVirtualFire(false);
+          }}
+        >
+          FIRE
+        </button>
+        <button
+          type="button"
+          className="touch-btn"
+          onPointerDown={() => {
+            client.setVirtualAim(true);
+          }}
+          onPointerUp={() => {
+            client.setVirtualAim(false);
+          }}
+        >
+          ADS
+        </button>
+        <button
+          type="button"
+          className="touch-btn"
+          onClick={() => {
+            client.triggerAction("jump");
+          }}
+        >
+          JUMP
+        </button>
+        <button
+          type="button"
+          className="touch-btn"
+          onClick={() => {
+            client.triggerAction("crouch");
+          }}
+        >
+          CROUCH
+        </button>
+        <button
+          type="button"
+          className="touch-btn"
+          onClick={() => {
+            client.triggerAction("prone");
+          }}
+        >
+          PRONE
+        </button>
+        <button
+          type="button"
+          className="touch-btn"
+          onClick={() => {
+            client.triggerAction("reload");
+          }}
+        >
+          RELOAD
+        </button>
+        <button
+          type="button"
+          className="touch-btn"
+          onClick={() => {
+            client.triggerAction("interact");
+          }}
+        >
+          USE
+        </button>
+        <button
+          type="button"
+          className="touch-btn"
+          onClick={() => {
+            client.triggerAction("medkit");
+          }}
+        >
+          MED
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
   const hud: HudSnapshot = useSyncExternalStore(client.subscribe, client.getSnapshot);
   const accuracy = hud.shotsFired > 0 ? Math.round((hud.shotsHit / hud.shotsFired) * 100) : 0;
-  const sniperScoped =
+  const scoped =
     hud.phase === "playing" &&
     hud.aiming &&
+    !hud.inVehicle &&
     hud.deploymentState === "ground" &&
-    hud.activeWeaponCategory === "sniper_rifle" &&
-    hud.cameraMode === "fps";
+    (hud.activeWeaponCategory === "sniper_rifle" ||
+      hud.equippedScope === "4x" ||
+      hud.equippedScope === "8x");
 
   return (
     <div className="hud-root">
-      {/* Damage / Blue-zone vignette */}
       {hud.damageFlash > 0.02 ? (
         <div className="damage-vignette" style={{ opacity: hud.damageFlash * 0.7 }} />
       ) : null}
 
-      {/* Sniper scope overlay */}
-      {sniperScoped ? <div className="sniper-scope" aria-hidden="true" /> : null}
+      {scoped ? <div className="sniper-scope" aria-hidden="true" /> : null}
 
-      {/* Top tactical bar */}
+      {/* Top tactical bar with PUBG Compass */}
       <header className="hud-topbar">
         <div className="hud-badge">
           <span className="label">ISLAND</span>
           <strong>{hud.mapName}</strong>
         </div>
+
+        <CompassBar headingDegrees={hud.headingDegrees} />
 
         <div className="hud-scoreboard">
           <span className="team-alpha">ALIVE {hud.aliveCount}</span>
@@ -120,7 +262,6 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
         </div>
 
         <div className="hud-stats">
-          <span>ACC {accuracy}%</span>
           <span className="cam-pill">{hud.cameraMode.toUpperCase()} [V]</span>
           <span>{hud.fps} FPS</span>
         </div>
@@ -145,12 +286,10 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
         ) : null}
       </div>
 
-      {/* Out-of-zone warning */}
       {hud.phase === "playing" && hud.outsideSafeZone ? (
         <div className="zone-warning">OUTSIDE SAFE ZONE — MOVE TO WHITE CIRCLE</div>
       ) : null}
 
-      {/* Aircraft / Parachute prompt */}
       {hud.phase === "playing" && hud.deploymentState !== "ground" ? (
         <div className="drop-banner">
           {hud.deploymentState === "aircraft" ? (
@@ -169,13 +308,34 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
         </div>
       ) : null}
 
-      {/* Loot pickup prompt */}
-      {hud.phase === "playing" && hud.nearbyLootLabel ? (
-        <div className="loot-prompt">Press [F] to pick up {hud.nearbyLootLabel}</div>
+      {/* Vehicle HUD */}
+      {hud.phase === "playing" && hud.inVehicle ? (
+        <div className="vehicle-hud">
+          <strong>{hud.vehicleLabel}</strong>
+          <span>
+            {hud.vehicleSpeedKmh} KM/H · FUEL {hud.vehicleFuel}%
+          </span>
+          <span className="vehicle-hint">[WASD] Drive · [SPACE] Brake · [F] Exit</span>
+        </div>
+      ) : null}
+
+      {/* Context prompt (Vehicle or Loot) */}
+      {hud.phase === "playing" &&
+      !hud.inVehicle &&
+      (hud.nearbyVehicleLabel ?? hud.nearbyLootLabel) ? (
+        <div className="loot-prompt">
+          {hud.nearbyVehicleLabel
+            ? `Press [F] to Drive ${hud.nearbyVehicleLabel}`
+            : `Press [F] to pick up ${hud.nearbyLootLabel}`}
+        </div>
       ) : null}
 
       {/* Center crosshair + hit marker */}
-      {hud.phase === "playing" && hud.alive && hud.deploymentState === "ground" ? (
+      {hud.phase === "playing" &&
+      hud.alive &&
+      !hud.inVehicle &&
+      !hud.backpackOpen &&
+      hud.deploymentState === "ground" ? (
         <div
           className={`crosshair ${hud.aiming ? "crosshair--ads" : ""} ${hud.sprinting ? "crosshair--wide" : ""}`}
           aria-hidden="true"
@@ -189,6 +349,11 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
             <span className={`hit-marker hit-marker--${hud.hitMarker}`} />
           ) : null}
         </div>
+      ) : null}
+
+      {/* Mobile touch controls */}
+      {hud.phase === "playing" && hud.touchControlsEnabled && !hud.backpackOpen ? (
+        <MobileTouchOverlay client={client} />
       ) : null}
 
       {/* Bottom HUD */}
@@ -214,26 +379,38 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
             </div>
             <span className="vital-num">{hud.armor}</span>
           </div>
+          <div className="vital-row">
+            <span className="vital-label">BST</span>
+            <div className="bar">
+              <div className="bar__fill bar__fill--boost" style={{ width: `${hud.boostLevel}%` }} />
+            </div>
+            <span className="vital-num">{hud.boostLevel}</span>
+          </div>
           <div className="stance-row">
             <span>
-              {hud.prone
-                ? "PRONE"
-                : hud.crouching
-                  ? "CROUCH"
-                  : hud.sprinting
-                    ? "SPRINT"
-                    : hud.aiming
-                      ? "ADS"
-                      : "STANDING"}
+              {hud.inVehicle
+                ? "DRIVING"
+                : hud.prone
+                  ? "PRONE"
+                  : hud.crouching
+                    ? "CROUCH"
+                    : hud.sprinting
+                      ? "SPRINT"
+                      : hud.aiming
+                        ? `ADS (${hud.equippedScope.toUpperCase()})`
+                        : "STANDING"}
             </span>
             <span>
-              VEST L{hud.vestTier} · HELM L{hud.helmetTier} · MED [H]: {hud.medkits}
+              V-L{hud.vestTier} H-L{hud.helmetTier} · MED[H]:{hud.medkits} · BST[B]:
+              {hud.energyDrinks}
             </span>
           </div>
         </section>
 
         <section className="weapon-panel" aria-label="Weapon status">
-          <div className="weapon-name">{hud.activeWeaponName}</div>
+          <div className="weapon-name">
+            {hud.activeWeaponName} · {hud.equippedScope.toUpperCase()}
+          </div>
           <div className="ammo-display">
             <span className="ammo-mag">{hud.ammoInMag}</span>
             <span className="ammo-sep">/</span>
@@ -253,9 +430,70 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
                 [{slot.index + 1}] {slot.category.replace("_", " ")}
               </span>
             ))}
+            <span className="slot-pill">[G] FRAG:{hud.fragGrenades}</span>
+            <span className="slot-pill">[T] SMOKE:{hud.smokeGrenades}</span>
           </div>
         </section>
       </footer>
+
+      {/* Backpack Inventory Modal ([Tab] / [I]) */}
+      {hud.phase === "playing" && hud.backpackOpen ? (
+        <div className="overlay" role="dialog" aria-modal="true" aria-label="Backpack inventory">
+          <div className="overlay__card">
+            <p className="overlay__eyebrow">TACTICAL BACKPACK · [TAB / ESC TO CLOSE]</p>
+            <h2>Loadout & Consumables</h2>
+            <div className="backpack-grid">
+              <div>
+                <strong>Armor Vest:</strong> Level {hud.vestTier} ({hud.armor}/{hud.maxArmor})
+              </div>
+              <div>
+                <strong>Helmet:</strong> Level {hud.helmetTier}
+              </div>
+              <div>
+                <strong>Equipped Scope:</strong> {hud.equippedScope.toUpperCase()}
+              </div>
+              <div>
+                <strong>Medkits:</strong> {hud.medkits}
+              </div>
+              <div>
+                <strong>Energy Drinks:</strong> {hud.energyDrinks}
+              </div>
+              <div>
+                <strong>Grenades:</strong> {hud.fragGrenades} Frag / {hud.smokeGrenades} Smoke
+              </div>
+            </div>
+            <div className="overlay__actions">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  client.triggerAction("medkit");
+                }}
+              >
+                Use Medkit ({hud.medkits})
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  client.triggerAction("boost");
+                }}
+              >
+                Drink Energy ({hud.energyDrinks})
+              </button>
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => {
+                  client.toggleBackpack();
+                }}
+              >
+                Close Backpack
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* Deploy / Pause / Victory / Eliminated overlay */}
       {hud.phase !== "playing" ? (
@@ -266,7 +504,7 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
           aria-label="Operation Frontline menu"
         >
           <div className="overlay__card">
-            <p className="overlay__eyebrow">BATTLE ROYALE PROTOTYPE · {hud.mapName}</p>
+            <p className="overlay__eyebrow">BATTLE ROYALE · {hud.mapName}</p>
             <h1>
               {hud.phase === "victory"
                 ? "VICTORY — #1 OPERATIVE"
@@ -280,8 +518,8 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
                 : hud.phase === "eliminated"
                   ? `Finished #${hud.placement} with ${hud.kills} eliminations. Redeploy to drop again.`
                   : hud.phase === "menu"
-                    ? "Drop from the transport aircraft onto Solstice Island, loot armor & medkits, stay inside the shrinking safe zone, and be the last operative standing."
-                    : "Match paused. Adjust camera perspective, graphics quality, or mouse sensitivity."}
+                    ? "Drop onto Solstice Island, drive 4x4 tactical vehicles, loot scopes, armor, medkits & grenades, stay inside the shrinking safe zone, and be the last operative standing."
+                    : "Match paused. Adjust camera, graphics preset, sensitivity, or mobile touch HUD."}
             </p>
 
             <div className="overlay__actions">
@@ -368,34 +606,51 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
                     client.setMuted(e.target.checked);
                   }}
                 />
-                <span>Mute Tactical Audio</span>
+                <span>Mute Audio</span>
+              </label>
+
+              <label className="setting-item setting-item--inline">
+                <input
+                  type="checkbox"
+                  checked={hud.touchControlsEnabled}
+                  onChange={(e) => {
+                    client.setTouchControlsEnabled(e.target.checked);
+                  }}
+                />
+                <span>Mobile Touch HUD</span>
               </label>
             </div>
 
             <div className="controls-grid">
               <div>
-                <strong>WASD</strong> Move / Steer
+                <strong>WASD</strong> Move / Drive
               </div>
               <div>
-                <strong>Space</strong> Jump / Drop
+                <strong>Space</strong> Jump / Brake
               </div>
               <div>
-                <strong>LMB / RMB</strong> Fire / ADS
+                <strong>Alt</strong> 360° Free-Look
               </div>
               <div>
-                <strong>R / F / H</strong> Reload / Loot / Heal
+                <strong>F</strong> Loot / Drive
               </div>
               <div>
-                <strong>Shift / C / Z</strong> Sprint / Crouch / Prone
+                <strong>C / Z</strong> Crouch / Prone
+              </div>
+              <div>
+                <strong>G / T</strong> Frag / Smoke
+              </div>
+              <div>
+                <strong>H / B</strong> Medkit / Boost
+              </div>
+              <div>
+                <strong>Tab / I</strong> Backpack
               </div>
               <div>
                 <strong>1 / 2 / 3</strong> Weapons
               </div>
               <div>
                 <strong>V</strong> FPS / TPS
-              </div>
-              <div>
-                <strong>Esc</strong> Pause
               </div>
             </div>
           </div>

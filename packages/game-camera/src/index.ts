@@ -21,6 +21,8 @@ export interface CameraContext {
   readonly getWorldColliders: () => readonly Aabb[];
   readonly getRecoilPitchRad: () => number;
   readonly getAdsFovRad: () => number;
+  readonly getFreeLookYawOffset?: () => number;
+  readonly isInVehicle?: () => boolean;
 }
 
 const DEFAULT_FOV_RAD = (74 * Math.PI) / 180;
@@ -114,17 +116,20 @@ export class ThirdPersonCameraController implements CameraController {
     const player = this.ctx.getPlayer();
     const eye = getPlayerEyePosition(player, this.ctx.getMovementConfig());
     const recoil = this.ctx.getRecoilPitchRad();
-    const lookDir = getLookDirection(player.yaw, player.pitch + recoil);
+    const freeLookYaw = this.ctx.getFreeLookYawOffset?.() ?? 0;
+    const viewYaw = player.yaw + freeLookYaw;
+    const lookDir = getLookDirection(viewYaw, player.pitch + recoil);
 
-    // Over-the-right-shoulder pivot
-    const rightX = Math.cos(player.yaw);
-    const rightZ = -Math.sin(player.yaw);
-    const shoulderOffset = player.aiming ? 0.58 : 0.72;
-    const followDistance = player.aiming ? 1.85 : 3.2;
+    // Over-the-right-shoulder pivot (pulls further back when driving a vehicle)
+    const inVehicle = this.ctx.isInVehicle?.() ?? false;
+    const rightX = Math.cos(viewYaw);
+    const rightZ = -Math.sin(viewYaw);
+    const shoulderOffset = inVehicle ? 0.0 : player.aiming ? 0.58 : 0.72;
+    const followDistance = inVehicle ? 6.8 : player.aiming ? 1.85 : 3.2;
 
     const pivot: Vec3Like = {
       x: eye.x + rightX * shoulderOffset,
-      y: eye.y + 0.15,
+      y: eye.y + (inVehicle ? 1.15 : 0.15),
       z: eye.z + rightZ * shoulderOffset,
     };
 

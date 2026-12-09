@@ -1,14 +1,16 @@
 import { type SeededRng, vec3Distance } from "@frontline/game-core";
-import type { GearTier } from "@frontline/game-inventory";
+import type { GearTier, ScopeType } from "@frontline/game-inventory";
 import type { Vec3Like } from "@frontline/shared-types";
 
-export type LootKind = "medkit" | "armor" | "helmet" | "ammo";
+export type LootKind =
+  "medkit" | "armor" | "helmet" | "ammo" | "energy_drink" | "grenade" | "scope";
 
 export interface WorldLootItem {
   readonly id: string;
   readonly kind: LootKind;
   readonly label: string;
   readonly tier: GearTier;
+  readonly scope?: ScopeType;
   readonly amount: number;
   readonly position: Vec3Like;
   collected: boolean;
@@ -38,7 +40,7 @@ export function spawnWorldLoot(
     const roll = rng.nextFloat();
     const idx = items.length + 1;
 
-    if (roll < 0.34) {
+    if (roll < 0.22) {
       items.push({
         id: `loot-${idx}`,
         kind: "medkit",
@@ -48,7 +50,17 @@ export function spawnWorldLoot(
         position: { x, y, z },
         collected: false,
       });
-    } else if (roll < 0.62) {
+    } else if (roll < 0.38) {
+      items.push({
+        id: `loot-${idx}`,
+        kind: "energy_drink",
+        label: "Energy Drink (+40 Boost)",
+        tier: 1,
+        amount: 1,
+        position: { x, y, z },
+        collected: false,
+      });
+    } else if (roll < 0.56) {
       items.push({
         id: `loot-${idx}`,
         kind: "ammo",
@@ -58,7 +70,29 @@ export function spawnWorldLoot(
         position: { x, y, z },
         collected: false,
       });
-    } else if (roll < 0.82) {
+    } else if (roll < 0.7) {
+      items.push({
+        id: `loot-${idx}`,
+        kind: "grenade",
+        label: "Frag & Smoke Pack",
+        tier: 1,
+        amount: 1,
+        position: { x, y, z },
+        collected: false,
+      });
+    } else if (roll < 0.8) {
+      const scope: ScopeType = rng.nextFloat() < 0.4 ? "8x" : "4x";
+      items.push({
+        id: `loot-${idx}`,
+        kind: "scope",
+        label: `${scope.toUpperCase()} Tactical Scope`,
+        tier: scope === "8x" ? 3 : 2,
+        scope,
+        amount: 1,
+        position: { x, y, z },
+        collected: false,
+      });
+    } else if (roll < 0.91) {
       const tier: GearTier = rng.nextFloat() < 0.35 ? 3 : 2;
       items.push({
         id: `loot-${idx}`,

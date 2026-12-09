@@ -20,4 +20,3 @@
     "typecheck": "tsc --noEmit"
   }
 }
-

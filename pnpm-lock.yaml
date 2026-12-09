@@ -134,6 +134,9 @@ importers:
       '@frontline/game-terrain':
         specifier: workspace:*
         version: link:../../packages/game-terrain
+      '@frontline/game-vehicles':
+        specifier: workspace:*
+        version: link:../../packages/game-vehicles
       '@frontline/game-weapons':
         specifier: workspace:*
         version: link:../../packages/game-weapons
@@ -315,6 +318,9 @@ importers:
       '@frontline/game-terrain':
         specifier: workspace:*
         version: link:../game-terrain
+      '@frontline/game-vehicles':
+        specifier: workspace:*
+        version: link:../game-vehicles
       '@frontline/shared-types':
         specifier: workspace:*
         version: link:../shared-types
@@ -330,6 +336,18 @@ importers:
 
   packages/game-terrain:
     dependencies:
+      '@frontline/shared-types':
+        specifier: workspace:*
+        version: link:../shared-types
+
+  packages/game-vehicles:
+    dependencies:
+      '@frontline/game-core':
+        specifier: workspace:*
+        version: link:../game-core
+      '@frontline/game-physics':
+        specifier: workspace:*
+        version: link:../game-physics
       '@frontline/shared-types':
         specifier: workspace:*
         version: link:../shared-types
