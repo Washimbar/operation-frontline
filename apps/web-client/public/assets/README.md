@@ -38,4 +38,3 @@ Any entry set to `null` uses the built-in procedural 3D model or Web Audio synth
 ```
 
 **Important:** Every external asset added to this directory must be recorded with its author, source URL, and license in the root `ASSET_LICENSES.md`.
-

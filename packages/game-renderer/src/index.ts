@@ -6,6 +6,7 @@ import {
   DynamicTexture,
   Engine,
   HemisphericLight,
+  ImageProcessingConfiguration,
   type LinesMesh,
   Mesh,
   MeshBuilder,
@@ -40,6 +41,12 @@ import {
   collectManifestUrls,
   fetchAssetManifest,
 } from "./assets.js";
+import {
+  createAtmosphericSkyDome,
+  createOceanWaterMaterial,
+  createTerrainDetailTexture,
+  createWeatheredMaterials,
+} from "./materials.js";
 
 export {
   AssetManager,
@@ -177,6 +184,7 @@ export class TacticalArenaRenderer {
   private readonly safeZoneWall: Mesh;
   private readonly aircraftRoot: TransformNode;
   private readonly parachuteMesh: Mesh;
+  private oceanBumpTexture: DynamicTexture | null = null;
   private glbPlayerAnim: CharacterAnimationController | null = null;
   private glbPlayerRoot: TransformNode | null = null;
   private currentQuality: GraphicsQualityPreset;
@@ -190,25 +198,35 @@ export class TacticalArenaRenderer {
     this.currentQuality = quality;
     this.scene = new Scene(engine);
     this.assetManager = new AssetManager(this.scene);
-    this.scene.clearColor = new Color4(0.42, 0.58, 0.76, 1);
-    this.scene.fogMode = Scene.FOGMODE_EXP2;
-    this.scene.fogColor = new Color3(0.46, 0.58, 0.72);
-    this.scene.fogDensity = terrain ? 0.0032 : 0.0085;
 
-    // Lighting
+    // ACES Filmic tone mapping for cinematic outdoor contrast
+    this.scene.imageProcessingConfiguration.toneMappingEnabled = true;
+    this.scene.imageProcessingConfiguration.toneMappingType =
+      ImageProcessingConfiguration.TONEMAPPING_ACES;
+    this.scene.imageProcessingConfiguration.exposure = 1.06;
+    this.scene.imageProcessingConfiguration.contrast = 1.16;
+
+    this.scene.clearColor = new Color4(0.56, 0.68, 0.78, 1);
+    this.scene.fogMode = Scene.FOGMODE_EXP2;
+    this.scene.fogColor = new Color3(0.68, 0.74, 0.78);
+    this.scene.fogDensity = terrain ? 0.0028 : 0.0065;
+
+    createAtmosphericSkyDome(this.scene);
+
+    // Warm golden-hour outdoor lighting
     const hemi = new HemisphericLight("hemi-light", new Vector3(0, 1, 0), this.scene);
-    hemi.intensity = 0.82;
-    hemi.diffuse = new Color3(0.92, 0.95, 1.0);
-    hemi.groundColor = new Color3(0.24, 0.28, 0.22);
+    hemi.intensity = 0.74;
+    hemi.diffuse = new Color3(0.86, 0.92, 1.0);
+    hemi.groundColor = new Color3(0.28, 0.26, 0.21);
 
     this.sunLight = new DirectionalLight(
       "sun-light",
-      new Vector3(-0.45, -0.85, 0.35).normalize(),
+      new Vector3(-0.55, -0.78, 0.32).normalize(),
       this.scene,
     );
-    this.sunLight.position = new Vector3(60, 90, -50);
-    this.sunLight.intensity = 1.75;
-    this.sunLight.diffuse = new Color3(1.0, 0.96, 0.88);
+    this.sunLight.position = new Vector3(70, 95, -45);
+    this.sunLight.intensity = 2.05;
+    this.sunLight.diffuse = new Color3(1.0, 0.92, 0.78);
 
     const preset = QUALITY_PRESETS[quality];
     this.shadowGenerator = preset.shadowsEnabled
@@ -220,6 +238,7 @@ export class TacticalArenaRenderer {
 
     if (terrain) {
       this.buildIslandTerrain(terrain);
+      this.buildIslandRoads(terrain);
       this.buildIslandFoliageAndRocks(terrain, arena);
     } else {
       this.buildGround(arena);
@@ -286,22 +305,63 @@ export class TacticalArenaRenderer {
     }
 
     const mat = new StandardMaterial("island-terrain-mat", this.scene);
-    mat.specularColor = new Color3(0.08, 0.08, 0.08);
+    mat.specularColor = new Color3(0.05, 0.05, 0.05);
+    const detailTex = createTerrainDetailTexture(this.scene);
+    if (detailTex) {
+      mat.diffuseTexture = detailTex;
+    }
     mesh.material = mat;
     mesh.receiveShadows = true;
 
-    // Surrounding ocean water plane
+    // Surrounding ocean water plane with animated ripples
     const water = MeshBuilder.CreateGround(
       "island-ocean",
-      { width: size * 2.4, height: size * 2.4 },
+      { width: size * 2.6, height: size * 2.6 },
       this.scene,
     );
     water.position.y = terrain.config.waterLevel - 0.05;
-    const waterMat = new StandardMaterial("ocean-mat", this.scene);
-    waterMat.diffuseColor = new Color3(0.08, 0.28, 0.44);
-    waterMat.specularColor = new Color3(0.4, 0.55, 0.65);
-    waterMat.alpha = 0.86;
+    const { material: waterMat, bumpTexture } = createOceanWaterMaterial(this.scene);
+    this.oceanBumpTexture = bumpTexture;
     water.material = waterMat;
+  }
+
+  private buildIslandRoads(terrain: IslandTerrain): void {
+    const roadMat = new PBRMetallicRoughnessMaterial("island-road-mat", this.scene);
+    roadMat.baseColor = new Color3(0.32, 0.3, 0.26);
+    roadMat.roughness = 0.95;
+    roadMat.metallic = 0.02;
+
+    const routes: readonly (readonly [number, number, number, number])[] = [
+      [0, 0, 38, 34],
+      [0, 0, -42, 32],
+      [0, 0, -44, -34],
+      [0, 0, 40, -32],
+    ];
+
+    for (let r = 0; r < routes.length; r += 1) {
+      const route = routes[r];
+      if (!route) continue;
+      const [x0, z0, x1, z1] = route;
+      const segments = 14;
+      const yaw = Math.atan2(x1 - x0, z1 - z0);
+      const segLen = Math.hypot(x1 - x0, z1 - z0) / segments;
+
+      for (let s = 1; s < segments; s += 1) {
+        const t = (s + 0.5) / segments;
+        const rx = x0 + (x1 - x0) * t;
+        const rz = z0 + (z1 - z0) * t;
+        const ry = terrain.getWalkableGroundY(rx, rz);
+        const strip = MeshBuilder.CreateBox(
+          `road-${r}-${s}`,
+          { width: 3.4, height: 0.14, depth: segLen + 0.5 },
+          this.scene,
+        );
+        strip.position.set(rx, ry + 0.02, rz);
+        strip.rotation.y = yaw;
+        strip.material = roadMat;
+        strip.receiveShadows = true;
+      }
+    }
   }
 
   private buildIslandFoliageAndRocks(terrain: IslandTerrain, arena: ArenaDefinition): void {
@@ -676,25 +736,17 @@ export class TacticalArenaRenderer {
   }
 
   private buildArenaBlocks(arena: ArenaDefinition): void {
-    const palette: Record<
-      ArenaDefinition["blocks"][number]["material"],
-      { color: Color3; roughness: number; metallic: number }
-    > = {
-      concrete: { color: new Color3(0.45, 0.47, 0.5), roughness: 0.9, metallic: 0.05 },
-      crate: { color: new Color3(0.54, 0.42, 0.28), roughness: 0.85, metallic: 0.08 },
-      steel: { color: new Color3(0.24, 0.31, 0.38), roughness: 0.48, metallic: 0.65 },
-      sandbag: { color: new Color3(0.58, 0.52, 0.4), roughness: 0.95, metallic: 0.02 },
-      wall: { color: new Color3(0.28, 0.31, 0.35), roughness: 0.88, metallic: 0.1 },
-    };
+    const materials = createWeatheredMaterials(this.scene);
 
-    const materials = new Map<string, PBRMetallicRoughnessMaterial>();
-    for (const [key, cfg] of Object.entries(palette)) {
-      const m = new PBRMetallicRoughnessMaterial(`mat-${key}`, this.scene);
-      m.baseColor = cfg.color;
-      m.roughness = cfg.roughness;
-      m.metallic = cfg.metallic;
-      materials.set(key, m);
-    }
+    const roofMat = new PBRMetallicRoughnessMaterial("mat-roof-trim", this.scene);
+    roofMat.baseColor = new Color3(0.24, 0.25, 0.26);
+    roofMat.roughness = 0.85;
+    roofMat.metallic = 0.15;
+
+    const glassMat = new PBRMetallicRoughnessMaterial("mat-window-glass", this.scene);
+    glassMat.baseColor = new Color3(0.08, 0.12, 0.16);
+    glassMat.roughness = 0.18;
+    glassMat.metallic = 0.85;
 
     for (const block of arena.blocks) {
       const mesh = MeshBuilder.CreateBox(
@@ -710,6 +762,42 @@ export class TacticalArenaRenderer {
       mesh.receiveShadows = true;
       this.shadowGenerator?.addShadowCaster(mesh);
       this.arenaBlockVisuals.push({ block, mesh });
+
+      // Architectural trim (roof parapet, recessed windows, doorway) on larger buildings
+      if ((block.material === "concrete" || block.material === "steel") && block.size.y >= 3.2) {
+        const roof = MeshBuilder.CreateBox(
+          `${block.id}-roof`,
+          { width: block.size.x + 0.35, height: 0.28, depth: block.size.z + 0.35 },
+          this.scene,
+        );
+        roof.position.y = block.size.y * 0.5 + 0.12;
+        roof.parent = mesh;
+        roof.material = roofMat;
+
+        const door = MeshBuilder.CreateBox(
+          `${block.id}-door`,
+          { width: 1.35, height: 2.2, depth: 0.12 },
+          this.scene,
+        );
+        door.position.set(0, -block.size.y * 0.5 + 1.1, block.size.z * 0.5 + 0.03);
+        door.parent = mesh;
+        door.material = roofMat;
+
+        const winCount = Math.max(2, Math.floor(block.size.x / 3.2));
+        for (let w = 0; w < winCount; w += 1) {
+          const wx = ((w + 0.5) / winCount - 0.5) * (block.size.x - 1.4);
+          for (const side of [-1, 1]) {
+            const win = MeshBuilder.CreateBox(
+              `${block.id}-win-${w}-${side}`,
+              { width: 1.15, height: 0.95, depth: 0.08 },
+              this.scene,
+            );
+            win.position.set(wx, 0.45, side * (block.size.z * 0.5 + 0.02));
+            win.parent = mesh;
+            win.material = glassMat;
+          }
+        }
+      }
     }
   }
 
@@ -1367,6 +1455,11 @@ export class TacticalArenaRenderer {
   }
 
   stepEffects(dtSeconds: number): void {
+    if (this.oceanBumpTexture) {
+      this.oceanBumpTexture.uOffset = (this.oceanBumpTexture.uOffset + dtSeconds * 0.04) % 1;
+      this.oceanBumpTexture.vOffset = (this.oceanBumpTexture.vOffset + dtSeconds * 0.025) % 1;
+    }
+
     for (let i = this.tracers.length - 1; i >= 0; i -= 1) {
       const entry = this.tracers[i];
       if (!entry) continue;
