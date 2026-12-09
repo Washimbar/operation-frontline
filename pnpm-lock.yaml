@@ -110,6 +110,12 @@ importers:
       '@frontline/game-entities':
         specifier: workspace:*
         version: link:../../packages/game-entities
+      '@frontline/game-inventory':
+        specifier: workspace:*
+        version: link:../../packages/game-inventory
+      '@frontline/game-loot':
+        specifier: workspace:*
+        version: link:../../packages/game-loot
       '@frontline/game-physics':
         specifier: workspace:*
         version: link:../../packages/game-physics
@@ -119,6 +125,12 @@ importers:
       '@frontline/game-renderer':
         specifier: workspace:*
         version: link:../../packages/game-renderer
+      '@frontline/game-safe-zone':
+        specifier: workspace:*
+        version: link:../../packages/game-safe-zone
+      '@frontline/game-terrain':
+        specifier: workspace:*
+        version: link:../../packages/game-terrain
       '@frontline/game-weapons':
         specifier: workspace:*
         version: link:../../packages/game-weapons
@@ -213,6 +225,27 @@ importers:
       '@frontline/game-physics':
         specifier: workspace:*
         version: link:../game-physics
+      '@frontline/game-terrain':
+        specifier: workspace:*
+        version: link:../game-terrain
+      '@frontline/shared-types':
+        specifier: workspace:*
+        version: link:../shared-types
+
+  packages/game-inventory:
+    dependencies:
+      '@frontline/shared-types':
+        specifier: workspace:*
+        version: link:../shared-types
+
+  packages/game-loot:
+    dependencies:
+      '@frontline/game-core':
+        specifier: workspace:*
+        version: link:../game-core
+      '@frontline/game-inventory':
+        specifier: workspace:*
+        version: link:../game-inventory
       '@frontline/shared-types':
         specifier: workspace:*
         version: link:../shared-types
@@ -255,6 +288,27 @@ importers:
       '@frontline/game-entities':
         specifier: workspace:*
         version: link:../game-entities
+      '@frontline/game-loot':
+        specifier: workspace:*
+        version: link:../game-loot
+      '@frontline/game-terrain':
+        specifier: workspace:*
+        version: link:../game-terrain
+      '@frontline/shared-types':
+        specifier: workspace:*
+        version: link:../shared-types
+
+  packages/game-safe-zone:
+    dependencies:
+      '@frontline/game-core':
+        specifier: workspace:*
+        version: link:../game-core
+      '@frontline/shared-types':
+        specifier: workspace:*
+        version: link:../shared-types
+
+  packages/game-terrain:
+    dependencies:
       '@frontline/shared-types':
         specifier: workspace:*
         version: link:../shared-types

@@ -8,6 +8,7 @@
   "references": [
     { "path": "../shared-types" },
     { "path": "../game-core" },
-    { "path": "../game-physics" }
+    { "path": "../game-physics" },
+    { "path": "../game-terrain" }
   ]
 }

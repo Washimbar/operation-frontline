@@ -14,6 +14,8 @@
     "@frontline/game-config": "workspace:*",
     "@frontline/game-core": "workspace:*",
     "@frontline/game-entities": "workspace:*",
+    "@frontline/game-loot": "workspace:*",
+    "@frontline/game-terrain": "workspace:*",
     "@frontline/shared-types": "workspace:*"
   },
   "scripts": {

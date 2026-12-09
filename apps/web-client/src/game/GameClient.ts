@@ -6,10 +6,25 @@ import { FixedTimestepLoop, SeededRng, vec3Distance, vec3Normalize } from "@fron
 import {
   type ArenaDefinition,
   type TargetBotState,
-  createOutpostArena,
+  createSolsticeIslandArena,
 } from "@frontline/game-entities";
+import {
+  type GearTier,
+  type PlayerInventoryState,
+  createInitialInventory,
+  getVestMaxArmor,
+  tryAddMedkit,
+  tryUseMedkit,
+} from "@frontline/game-inventory";
+import {
+  type WorldLootItem,
+  findNearestLoot,
+  spawnWorldLoot,
+  tryCollectLoot,
+} from "@frontline/game-loot";
 import { raycastWorld } from "@frontline/game-physics";
 import {
+  type DeploymentState,
   type PlayerInputCommand,
   type PlayerState,
   createPlayerState,
@@ -23,6 +38,8 @@ import {
   TacticalArenaRenderer,
   createBabylonEngine,
 } from "@frontline/game-renderer";
+import { SafeZoneController, type SafeZoneSnapshot } from "@frontline/game-safe-zone";
+import { IslandTerrain } from "@frontline/game-terrain";
 import {
   type LoadoutState,
   createLoadoutState,
@@ -52,15 +69,21 @@ export interface WeaponHudSlot {
 }
 
 export interface HudSnapshot {
-  readonly phase: "menu" | "playing" | "paused";
+  readonly phase: "menu" | "playing" | "paused" | "victory" | "eliminated";
   readonly mapName: string;
+  readonly mapHalfExtent: number;
   readonly health: number;
   readonly maxHealth: number;
   readonly armor: number;
   readonly maxArmor: number;
+  readonly helmetTier: GearTier;
+  readonly vestTier: GearTier;
+  readonly medkits: number;
   readonly alive: boolean;
-  readonly respawnSeconds: number;
+  readonly deploymentState: DeploymentState;
+  readonly altitudeMeters: number;
   readonly crouching: boolean;
+  readonly prone: boolean;
   readonly sprinting: boolean;
   readonly aiming: boolean;
   readonly cameraMode: CameraMode;
@@ -76,28 +99,40 @@ export interface HudSnapshot {
   readonly reloadProgress: number;
   readonly weaponSlots: readonly WeaponHudSlot[];
   readonly kills: number;
-  readonly deaths: number;
   readonly shotsFired: number;
   readonly shotsHit: number;
-  readonly alphaScore: number;
-  readonly bravoScore: number;
+  readonly aliveCount: number;
+  readonly totalContestants: number;
+  readonly placement: number;
+  readonly outsideSafeZone: boolean;
+  readonly safeZone: SafeZoneSnapshot;
+  readonly nearbyLootLabel: string | null;
+  readonly playerX: number;
+  readonly playerZ: number;
+  readonly playerYaw: number;
   readonly hitMarker: "none" | "hit" | "kill";
   readonly damageFlash: number;
   readonly fps: number;
   readonly killFeed: readonly KillFeedItem[];
 }
 
-const BOT_NAMES = [
-  "Bravo-Vanguard",
-  "Bravo-Specter",
-  "Bravo-Reaper",
-  "Bravo-Nomad",
-  "Bravo-Cipher",
-  "Bravo-Striker",
+const RIVAL_NAMES = [
+  "Specter-01",
+  "Vanguard-02",
+  "Nomad-03",
+  "Cipher-04",
+  "Reaper-05",
+  "Striker-06",
+  "Kestrel-07",
+  "Raptor-08",
+  "Warden-09",
+  "Falcon-10",
+  "Sentinel-11",
 ] as const;
 
 export class GameClient {
   private readonly canvas: HTMLCanvasElement;
+  private readonly terrain: IslandTerrain;
   private readonly arena: ArenaDefinition;
   private readonly renderer: TacticalArenaRenderer;
   private readonly engineDispose: () => void;
@@ -111,23 +146,29 @@ export class GameClient {
   });
 
   private player: PlayerState;
+  private inventory: PlayerInventoryState;
   private loadout: LoadoutState;
   private bots: TargetBotState[] = [];
-  private phase: "menu" | "playing" | "paused" = "menu";
+  private lootItems: WorldLootItem[] = [];
+  private safeZone: SafeZoneController;
+
+  private phase: HudSnapshot["phase"] = "menu";
   private seq = 0;
   private yaw = 0;
-  private pitch = 0;
+  private pitch = -0.25;
+  private proneToggle = false;
+  private elapsedSeconds = 0;
+  private aircraftProgress = 0;
+  private zoneDamageAccum = 0;
 
   private readonly keys = new Set<string>();
   private firePressed = false;
   private aimPressed = false;
 
   private kills = 0;
-  private deaths = 0;
   private shotsFired = 0;
   private shotsHit = 0;
-  private alphaScore = 0;
-  private bravoScore = 0;
+  private placement = 12;
   private hitMarkerTimer = 0;
   private hitMarkerKind: "none" | "hit" | "kill" = "none";
   private damageFlash = 0;
@@ -142,16 +183,27 @@ export class GameClient {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    this.arena = createOutpostArena();
+    this.terrain = new IslandTerrain();
+    this.arena = createSolsticeIslandArena(this.terrain);
     const { engine } = createBabylonEngine(canvas, "high");
     this.engineDispose = () => {
       engine.dispose();
     };
-    this.renderer = new TacticalArenaRenderer(engine, this.arena, "high");
+    this.renderer = new TacticalArenaRenderer(engine, this.arena, "high", this.terrain);
 
-    this.player = createPlayerState(asPlayerId("local-player"), "alpha", this.arena.playerSpawn);
+    this.player = createPlayerState(asPlayerId("local-player"), "alpha", { x: -95, y: 66, z: -95 });
+    this.player.deploymentState = "aircraft";
+    this.inventory = createInitialInventory();
     this.loadout = createLoadoutState(DEFAULT_WEAPONS);
     this.bots = this.spawnInitialBots();
+    this.lootItems = spawnWorldLoot(
+      this.rng,
+      (x, z) => this.terrain.getWalkableGroundY(x, z),
+      (x, z) => this.terrain.isWater(x, z),
+      32,
+      105,
+    );
+    this.safeZone = new SafeZoneController(135, this.rng);
 
     this.cameraManager = new CameraManager({
       scene: this.renderer.scene,
@@ -164,8 +216,11 @@ export class GameClient {
         return cat === "sniper_rifle" ? (26 * Math.PI) / 180 : (52 * Math.PI) / 180;
       },
     });
-    this.renderer.setPlayerBodyVisible(false);
+    // Start in TPS for Battle Royale drop & over-the-shoulder perspective (switchable to FPS with V)
+    this.cameraManager.setMode("tps");
+    this.renderer.setPlayerBodyVisible(true);
     this.renderer.syncBots(this.bots);
+    this.renderer.syncLoot(this.lootItems, 0);
 
     this.snapshot = this.buildSnapshot();
     this.bindEvents();
@@ -183,6 +238,9 @@ export class GameClient {
 
   deploy(): void {
     this.audio.unlock();
+    if (this.phase === "victory" || this.phase === "eliminated") {
+      this.resetMatch();
+    }
     this.phase = "playing";
     this.requestPointerLockSafe();
     this.emitSnapshot();
@@ -206,12 +264,6 @@ export class GameClient {
     this.emitSnapshot();
   }
 
-  setCameraMode(mode: CameraMode): void {
-    this.cameraManager.setMode(mode);
-    this.renderer.setPlayerBodyVisible(mode === "tps");
-    this.emitSnapshot();
-  }
-
   setQuality(quality: GraphicsQualityPreset): void {
     this.renderer.applyQualityPreset(quality);
     this.emitSnapshot();
@@ -228,18 +280,29 @@ export class GameClient {
   }
 
   resetMatch(): void {
-    this.player = createPlayerState(asPlayerId("local-player"), "alpha", this.arena.playerSpawn);
+    this.player = createPlayerState(asPlayerId("local-player"), "alpha", { x: -95, y: 66, z: -95 });
+    this.player.deploymentState = "aircraft";
+    this.inventory = createInitialInventory();
     this.loadout = createLoadoutState(DEFAULT_WEAPONS);
     this.renderer.setActiveWeaponVisual(getActiveWeaponSlot(this.loadout).config.category);
     this.bots = this.spawnInitialBots();
-    this.yaw = 0;
-    this.pitch = 0;
+    this.lootItems = spawnWorldLoot(
+      this.rng,
+      (x, z) => this.terrain.getWalkableGroundY(x, z),
+      (x, z) => this.terrain.isWater(x, z),
+      32,
+      105,
+    );
+    this.safeZone = new SafeZoneController(135, this.rng);
+    this.aircraftProgress = 0;
+    this.zoneDamageAccum = 0;
+    this.proneToggle = false;
+    this.yaw = Math.PI * 0.25;
+    this.pitch = -0.25;
     this.kills = 0;
-    this.deaths = 0;
     this.shotsFired = 0;
     this.shotsHit = 0;
-    this.alphaScore = 0;
-    this.bravoScore = 0;
+    this.placement = this.bots.length + 1;
     this.killFeed = [];
     this.damageFlash = 0;
     this.hitMarkerTimer = 0;
@@ -261,15 +324,15 @@ export class GameClient {
 
   private spawnInitialBots(): TargetBotState[] {
     return this.arena.botSpawns.map((spawn, idx) => ({
-      id: asPlayerId(`bot-${idx + 1}`),
-      name: BOT_NAMES[idx] ?? `Bravo-${idx + 1}`,
+      id: asPlayerId(`rival-${idx + 1}`),
+      name: RIVAL_NAMES[idx] ?? `Rival-${idx + 1}`,
       teamId: "bravo",
       position: { ...spawn },
       homePosition: { ...spawn },
-      patrolPhase: idx * 1.1,
-      patrolSpeed: 0.9 + (idx % 3) * 0.25,
-      patrolRadius: idx === 2 ? 1.8 : 3.2,
-      yaw: Math.PI,
+      patrolPhase: idx * 0.9,
+      patrolSpeed: 0.7 + (idx % 3) * 0.22,
+      patrolRadius: 4.5,
+      yaw: 0,
       health: 100,
       maxHealth: 100,
       armor: 50,
@@ -277,7 +340,7 @@ export class GameClient {
       alive: true,
       respawnTimer: 0,
       hitFlashTimer: 0,
-      fireCooldown: 1.5 + idx * 0.4,
+      fireCooldown: 2.0 + idx * 0.35,
     }));
   }
 
@@ -310,9 +373,28 @@ export class GameClient {
 
     if (this.phase !== "playing") return;
 
+    if (e.code === "Space" && this.player.deploymentState === "aircraft") {
+      this.player.deploymentState = "freefall";
+      this.emitSnapshot();
+      return;
+    }
+
     if (e.code === "KeyV") {
       this.toggleCameraMode();
-    } else if (e.code === "KeyR") {
+    } else if (e.code === "KeyZ" && this.player.deploymentState === "ground") {
+      this.proneToggle = !this.proneToggle;
+      this.emitSnapshot();
+    } else if (e.code === "KeyF" && this.player.deploymentState === "ground") {
+      this.tryPickupNearbyLoot();
+    } else if (
+      (e.code === "KeyH" || e.code === "Digit4") &&
+      this.player.deploymentState === "ground"
+    ) {
+      if (tryUseMedkit(this.inventory, this.player)) {
+        this.audio.playReload();
+        this.emitSnapshot();
+      }
+    } else if (e.code === "KeyR" && this.player.deploymentState === "ground") {
       if (startReload(this.loadout)) {
         this.audio.playReload();
         this.emitSnapshot();
@@ -388,6 +470,31 @@ export class GameClient {
     }
   }
 
+  private tryPickupNearbyLoot(): void {
+    const nearest = findNearestLoot(this.player.position, this.lootItems);
+    if (!nearest) return;
+    const item = tryCollectLoot(this.player.position, nearest.id, this.lootItems);
+    if (!item) return;
+
+    if (item.kind === "medkit") {
+      tryAddMedkit(this.inventory, item.amount);
+    } else if (item.kind === "ammo") {
+      getActiveWeaponSlot(this.loadout).reserveAmmo += item.amount;
+    } else if (item.kind === "armor") {
+      if (item.tier >= this.inventory.vestTier) {
+        this.inventory.vestTier = item.tier;
+        this.player.maxArmor = getVestMaxArmor(item.tier);
+        this.player.armor = this.player.maxArmor;
+      }
+    } else {
+      if (item.tier > this.inventory.helmetTier) {
+        this.inventory.helmetTier = item.tier;
+      }
+    }
+    this.audio.playReload();
+    this.emitSnapshot();
+  }
+
   private bindEvents(): void {
     window.addEventListener("resize", this.onResize);
     window.addEventListener("keydown", this.onKeyDown);
@@ -418,6 +525,7 @@ export class GameClient {
       const deltaMs = Math.max(0.1, nowMs - this.lastFrameMs);
       this.lastFrameMs = nowMs;
       const dtSeconds = Math.min(0.1, deltaMs / 1000);
+      this.elapsedSeconds += dtSeconds;
       this.perf.recordFrame(deltaMs);
 
       if (this.phase === "playing") {
@@ -426,11 +534,25 @@ export class GameClient {
         });
       }
 
+      const zone = this.safeZone.getSnapshot();
+      this.renderer.syncSafeZone(
+        zone.currentCenterX,
+        zone.currentCenterZ,
+        zone.currentRadius,
+        true,
+      );
+      this.renderer.syncLoot(this.lootItems, this.elapsedSeconds);
+      this.renderer.syncParachute(this.player.deploymentState === "parachuting");
       this.renderer.stepEffects(dtSeconds);
       this.cameraManager.update(dtSeconds);
 
       const eye = getPlayerEyePosition(this.player, DEFAULT_SIMULATION_CONFIG.movement);
-      this.renderer.syncPlayerBody(this.player.position, this.player.yaw, this.player.crouching);
+      this.renderer.syncPlayerBody(
+        this.player.position,
+        this.player.yaw,
+        this.player.crouching,
+        this.player.prone,
+      );
       this.renderer.syncViewModel(
         eye,
         this.player.yaw,
@@ -465,53 +587,84 @@ export class GameClient {
       this.damageFlash = Math.max(0, this.damageFlash - dtSeconds * 2.4);
     }
 
-    // Player respawn
-    if (!this.player.alive) {
-      this.player.respawnTimer -= dtSeconds;
-      if (this.player.respawnTimer <= 0) {
-        this.player = createPlayerState(
-          asPlayerId("local-player"),
-          "alpha",
-          this.arena.playerSpawn,
-        );
-        this.loadout = createLoadoutState(DEFAULT_WEAPONS);
-        this.renderer.setActiveWeaponVisual(getActiveWeaponSlot(this.loadout).config.category);
-        this.yaw = 0;
-        this.pitch = 0;
+    // Aircraft flight across Solstice Island (-95,-95) -> (+95,+95)
+    if (this.aircraftProgress < 1) {
+      this.aircraftProgress = Math.min(1, this.aircraftProgress + dtSeconds / 16);
+      const ax = -95 + this.aircraftProgress * 190;
+      const az = -95 + this.aircraftProgress * 190;
+      const aircraftPos = { x: ax, y: 68, z: az };
+      this.renderer.syncAircraft(aircraftPos, Math.PI * 0.25, true);
+
+      if (this.player.deploymentState === "aircraft") {
+        this.player.position = { x: ax, y: 65, z: az };
+        if (this.aircraftProgress >= 0.88) {
+          this.player.deploymentState = "freefall";
+        }
       }
     } else {
-      const moveZ =
-        (this.keys.has("KeyW") || this.keys.has("ArrowUp") ? 1 : 0) -
-        (this.keys.has("KeyS") || this.keys.has("ArrowDown") ? 1 : 0);
-      const moveX =
-        (this.keys.has("KeyD") || this.keys.has("ArrowRight") ? 1 : 0) -
-        (this.keys.has("KeyA") || this.keys.has("ArrowLeft") ? 1 : 0);
+      this.renderer.syncAircraft({ x: 120, y: 68, z: 120 }, Math.PI * 0.25, false);
+    }
 
-      this.seq += 1;
-      const input: PlayerInputCommand = {
-        seq: this.seq,
-        moveX,
-        moveZ,
-        yaw: this.yaw,
-        pitch: this.pitch,
-        jump: this.keys.has("Space"),
-        sprint: this.keys.has("ShiftLeft") || this.keys.has("ShiftRight"),
-        crouch: this.keys.has("KeyC") || this.keys.has("ControlLeft"),
-        fire: this.firePressed,
-        aim: this.aimPressed,
-        reload: false,
-      };
+    // Safe Zone progression & blue-zone damage
+    this.safeZone.step(dtSeconds);
+    if (
+      this.player.alive &&
+      this.player.deploymentState === "ground" &&
+      !this.safeZone.isInside(this.player.position)
+    ) {
+      this.zoneDamageAccum += this.safeZone.getDamagePerSecond() * dtSeconds;
+      if (this.zoneDamageAccum >= 1) {
+        const tickDmg = Math.floor(this.zoneDamageAccum);
+        this.zoneDamageAccum -= tickDmg;
+        this.player.health = Math.max(0, this.player.health - tickDmg);
+        this.damageFlash = Math.max(this.damageFlash, 0.35);
+        if (this.player.health <= 0) {
+          this.handlePlayerEliminated("Blue Zone", "Safe Zone");
+          return;
+        }
+      }
+    }
 
-      stepPlayerMovement(
-        this.player,
-        input,
-        dtSeconds,
-        DEFAULT_SIMULATION_CONFIG.movement,
-        this.arena.colliders,
-      );
+    // Player movement & combat
+    const moveZ =
+      (this.keys.has("KeyW") || this.keys.has("ArrowUp") ? 1 : 0) -
+      (this.keys.has("KeyS") || this.keys.has("ArrowDown") ? 1 : 0);
+    const moveX =
+      (this.keys.has("KeyD") || this.keys.has("ArrowRight") ? 1 : 0) -
+      (this.keys.has("KeyA") || this.keys.has("ArrowLeft") ? 1 : 0);
 
-      stepWeaponTimers(this.loadout, dtSeconds);
+    if (this.keys.has("Space") && this.proneToggle) {
+      this.proneToggle = false;
+    }
 
+    this.seq += 1;
+    const input: PlayerInputCommand = {
+      seq: this.seq,
+      moveX,
+      moveZ,
+      yaw: this.yaw,
+      pitch: this.pitch,
+      jump: this.keys.has("Space"),
+      sprint: this.keys.has("ShiftLeft") || this.keys.has("ShiftRight"),
+      crouch: this.keys.has("KeyC") || this.keys.has("ControlLeft"),
+      prone: this.proneToggle,
+      fire: this.firePressed,
+      aim: this.aimPressed,
+      reload: false,
+    };
+
+    stepPlayerMovement(
+      this.player,
+      input,
+      dtSeconds,
+      DEFAULT_SIMULATION_CONFIG.movement,
+      this.arena.colliders,
+      (x, z) => this.terrain.getWalkableGroundY(x, z),
+    );
+
+    stepWeaponTimers(this.loadout, dtSeconds);
+
+    if (this.player.deploymentState === "ground") {
       const moving = Math.hypot(moveX, moveZ) > 0.1;
       const shot = tryFireWeapon(
         this.loadout,
@@ -544,13 +697,19 @@ export class GameClient {
 
           if (outcome.killed) {
             this.kills += 1;
-            this.alphaScore += 1;
             this.pushKillFeed(
               "You",
-              outcome.hitTargetName ?? "Target",
+              outcome.hitTargetName ?? "Rival",
               shot.weapon.name,
               outcome.headshot,
             );
+            if (this.getAliveBotsCount() === 0) {
+              this.placement = 1;
+              this.phase = "victory";
+              if (document.pointerLockElement === this.canvas) {
+                document.exitPointerLock();
+              }
+            }
           }
           this.emitSnapshot();
         }
@@ -560,47 +719,61 @@ export class GameClient {
     this.stepBots(dtSeconds);
   }
 
+  private getAliveBotsCount(): number {
+    let count = 0;
+    for (const bot of this.bots) {
+      if (bot.alive) count += 1;
+    }
+    return count;
+  }
+
+  private handlePlayerEliminated(killer: string, weapon: string): void {
+    this.player.alive = false;
+    this.placement = this.getAliveBotsCount() + 1;
+    this.phase = "eliminated";
+    this.pushKillFeed(killer, "You", weapon, false);
+    if (document.pointerLockElement === this.canvas) {
+      document.exitPointerLock();
+    }
+    this.emitSnapshot();
+  }
+
   private stepBots(dtSeconds: number): void {
     const playerEye = getPlayerEyePosition(this.player, DEFAULT_SIMULATION_CONFIG.movement);
+    const zone = this.safeZone.getSnapshot();
 
     for (const bot of this.bots) {
       if (bot.hitFlashTimer > 0) {
         bot.hitFlashTimer = Math.max(0, bot.hitFlashTimer - dtSeconds);
       }
+      if (!bot.alive) continue;
 
-      if (!bot.alive) {
-        bot.respawnTimer -= dtSeconds;
-        if (bot.respawnTimer <= 0) {
-          bot.alive = true;
-          bot.health = bot.maxHealth;
-          bot.armor = bot.maxArmor;
-          bot.position = { ...bot.homePosition };
-          bot.fireCooldown = 1.6;
-        }
-        continue;
+      // Move toward safe zone if outside, otherwise patrol around home position
+      if (!this.safeZone.isInside(bot.position)) {
+        const toCenterX = zone.currentCenterX - bot.position.x;
+        const toCenterZ = zone.currentCenterZ - bot.position.z;
+        const dist = Math.max(0.01, Math.hypot(toCenterX, toCenterZ));
+        const nx = bot.position.x + (toCenterX / dist) * 3.8 * dtSeconds;
+        const nz = bot.position.z + (toCenterZ / dist) * 3.8 * dtSeconds;
+        bot.position = { x: nx, y: this.terrain.getWalkableGroundY(nx, nz), z: nz };
+      } else {
+        bot.patrolPhase += dtSeconds * bot.patrolSpeed;
+        const nx = bot.homePosition.x + Math.sin(bot.patrolPhase) * bot.patrolRadius;
+        const nz = bot.homePosition.z + Math.cos(bot.patrolPhase * 0.7) * (bot.patrolRadius * 0.6);
+        bot.position = { x: nx, y: this.terrain.getWalkableGroundY(nx, nz), z: nz };
       }
 
-      // Strafe patrol around home position
-      bot.patrolPhase += dtSeconds * bot.patrolSpeed;
-      bot.position = {
-        x: bot.homePosition.x + Math.sin(bot.patrolPhase) * bot.patrolRadius,
-        y: bot.homePosition.y,
-        z: bot.homePosition.z,
-      };
-
-      // Face player
       const dx = this.player.position.x - bot.position.x;
       const dz = this.player.position.z - bot.position.z;
       bot.yaw = Math.atan2(dx, dz);
 
-      // Tactical return fire when player is alive and in line of sight
-      if (!this.player.alive) continue;
+      if (!this.player.alive || this.player.deploymentState !== "ground") continue;
       bot.fireCooldown -= dtSeconds;
       if (bot.fireCooldown <= 0) {
-        bot.fireCooldown = 1.35 + this.rng.nextFloat() * 1.1;
+        bot.fireCooldown = 1.6 + this.rng.nextFloat() * 1.4;
         const botEye = { x: bot.position.x, y: bot.position.y + 1.48, z: bot.position.z };
         const dist = vec3Distance(botEye, playerEye);
-        if (dist > 40) continue;
+        if (dist > 52) continue;
 
         const dir = vec3Normalize({
           x: playerEye.x - botEye.x,
@@ -614,28 +787,25 @@ export class GameClient {
         );
         if (blocked) continue;
 
-        // 32% accuracy so combat is engaging without feeling unfair
-        const hitsPlayer = this.rng.nextFloat() < 0.32;
+        const hitsPlayer = this.rng.nextFloat() < 0.28;
         this.renderer.spawnTracer(
           botEye,
           hitsPlayer
             ? playerEye
             : {
-                x: playerEye.x + (this.rng.nextFloat() - 0.5) * 1.8,
-                y: playerEye.y + (this.rng.nextFloat() - 0.5) * 1.2,
+                x: playerEye.x + (this.rng.nextFloat() - 0.5) * 2.0,
+                y: playerEye.y + (this.rng.nextFloat() - 0.5) * 1.4,
                 z: playerEye.z,
               },
           true,
         );
 
         if (hitsPlayer) {
-          const dmg = applyDamageWithArmor(this.player, 12);
+          const dmg = applyDamageWithArmor(this.player, 11);
           this.damageFlash = 0.85;
           if (dmg.killed) {
-            this.deaths += 1;
-            this.bravoScore += 1;
-            this.player.respawnTimer = 3.0;
-            this.pushKillFeed(bot.name, "You", "Carbine", false);
+            this.handlePlayerEliminated(bot.name, "Carbine");
+            return;
           }
           this.emitSnapshot();
         }
@@ -655,17 +825,29 @@ export class GameClient {
     const reloadProgress = this.loadout.reloading
       ? Math.max(0, Math.min(1, 1 - this.loadout.reloadTimerSeconds / slot.config.reloadDuration))
       : 0;
+    const aliveBots = this.getAliveBotsCount();
+    const groundY = this.terrain.getWalkableGroundY(this.player.position.x, this.player.position.z);
+    const nearbyLoot =
+      this.player.deploymentState === "ground"
+        ? findNearestLoot(this.player.position, this.lootItems)
+        : null;
 
     return {
       phase: this.phase,
       mapName: this.arena.name,
+      mapHalfExtent: this.arena.halfExtent,
       health: this.player.health,
       maxHealth: this.player.maxHealth,
       armor: this.player.armor,
       maxArmor: this.player.maxArmor,
+      helmetTier: this.inventory.helmetTier,
+      vestTier: this.inventory.vestTier,
+      medkits: this.inventory.medkits,
       alive: this.player.alive,
-      respawnSeconds: Math.max(0, Math.ceil(this.player.respawnTimer)),
+      deploymentState: this.player.deploymentState,
+      altitudeMeters: Math.max(0, Math.round(this.player.position.y - groundY)),
       crouching: this.player.crouching,
+      prone: this.player.prone,
       sprinting: this.player.sprinting,
       aiming: this.player.aiming,
       cameraMode: this.cameraManager.getMode(),
@@ -688,11 +870,18 @@ export class GameClient {
         active: index === this.loadout.activeIndex,
       })),
       kills: this.kills,
-      deaths: this.deaths,
       shotsFired: this.shotsFired,
       shotsHit: this.shotsHit,
-      alphaScore: this.alphaScore,
-      bravoScore: this.bravoScore,
+      aliveCount: aliveBots + (this.player.alive ? 1 : 0),
+      totalContestants: this.bots.length + 1,
+      placement: this.placement,
+      outsideSafeZone:
+        this.player.deploymentState === "ground" && !this.safeZone.isInside(this.player.position),
+      safeZone: this.safeZone.getSnapshot(),
+      nearbyLootLabel: nearbyLoot?.label ?? null,
+      playerX: this.player.position.x,
+      playerZ: this.player.position.z,
+      playerYaw: this.player.yaw,
       hitMarker: this.hitMarkerKind,
       damageFlash: this.damageFlash,
       fps: this.perf.getSnapshot().fps,

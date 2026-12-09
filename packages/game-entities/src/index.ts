@@ -1,4 +1,5 @@
 import { type Aabb, createBoxAabb } from "@frontline/game-physics";
+import type { IslandTerrain } from "@frontline/game-terrain";
 import type { MapId, PlayerId, TeamId, Vec3Like } from "@frontline/shared-types";
 import { asMapId } from "@frontline/shared-types";
 
@@ -186,6 +187,85 @@ export function createOutpostArena(): ArenaDefinition {
       { x: 12, y: 0, z: 2 },
       { x: 0, y: 0, z: 15 },
     ],
+    colliders: blocks.map((b) => createBoxAabb(b.id, b.center, b.size)),
+  };
+}
+
+export function createSolsticeIslandArena(terrain: IslandTerrain): ArenaDefinition {
+  const place = (
+    id: string,
+    x: number,
+    z: number,
+    w: number,
+    h: number,
+    d: number,
+    material: ArenaBlock["material"],
+  ): ArenaBlock => {
+    const gy = terrain.getWalkableGroundY(x, z);
+    return {
+      id,
+      center: { x, y: gy + h * 0.5 - 0.2, z },
+      size: { x: w, y: h, z: d },
+      material,
+    };
+  };
+
+  const blocks: ArenaBlock[] = [
+    // Central Military Compound
+    place("compound-hq", 0, 0, 10, 4.2, 6, "concrete"),
+    place("compound-crate-1", -8, 4, 2.2, 1.8, 2.2, "crate"),
+    place("compound-crate-2", 8, -4, 2.2, 1.8, 2.2, "crate"),
+    place("compound-barricade-n", 0, 11, 7, 1.4, 1.0, "sandbag"),
+    place("compound-barricade-s", 0, -11, 7, 1.4, 1.0, "sandbag"),
+
+    // North-East Ridge Outpost
+    place("ne-warehouse", 38, 34, 9, 4.4, 6, "steel"),
+    place("ne-cover-1", 30, 28, 4.5, 1.4, 1.0, "concrete"),
+    place("ne-crate", 46, 32, 2.5, 2.0, 2.5, "crate"),
+
+    // North-West Industrial Yard
+    place("nw-hangar", -42, 32, 11, 4.8, 6.5, "steel"),
+    place("nw-container", -32, 24, 6.2, 2.8, 2.6, "steel"),
+    place("nw-sandbag", -46, 22, 5.5, 1.3, 1.0, "sandbag"),
+
+    // South-West Village
+    place("sw-house-1", -44, -34, 7.5, 3.8, 6.5, "concrete"),
+    place("sw-house-2", -31, -42, 6.5, 3.4, 5.5, "concrete"),
+    place("sw-crate", -37, -30, 2.0, 1.6, 2.0, "crate"),
+
+    // South-East Docks & Containers
+    place("se-container-1", 40, -32, 7.0, 2.9, 2.8, "steel"),
+    place("se-container-2", 48, -24, 2.8, 2.9, 7.0, "steel"),
+    place("se-barricade", 32, -26, 5.0, 1.4, 1.0, "sandbag"),
+
+    // Mid-island field cover
+    place("field-cover-e", 22, 2, 4.5, 1.5, 1.1, "concrete"),
+    place("field-cover-w", -22, -2, 4.5, 1.5, 1.1, "concrete"),
+    place("field-cover-n", 4, 46, 5.5, 1.6, 1.1, "sandbag"),
+    place("field-cover-s", -4, -46, 5.5, 1.6, 1.1, "sandbag"),
+  ];
+
+  const botCoords: readonly (readonly [number, number])[] = [
+    [-16, 14],
+    [18, 12],
+    [36, 24],
+    [-38, 22],
+    [-36, -28],
+    [36, -24],
+    [8, 42],
+    [-10, -40],
+    [54, 6],
+    [-54, -8],
+    [24, -46],
+  ];
+
+  return {
+    id: asMapId("solstice-island"),
+    name: "Solstice Island",
+    halfExtent: terrain.config.halfExtent,
+    blocks,
+    playerSpawn: { x: 0, y: terrain.getWalkableGroundY(0, -18), z: -18 },
+    botSpawns: botCoords.map(([x, z]) => ({ x, y: terrain.getWalkableGroundY(x, z), z })),
     colliders: blocks.map((b) => createBoxAabb(b.id, b.center, b.size)),
   };
 }

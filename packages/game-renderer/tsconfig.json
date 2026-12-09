@@ -10,6 +10,8 @@
     { "path": "../../packages/shared-types" },
     { "path": "../../packages/game-config" },
     { "path": "../../packages/game-core" },
-    { "path": "../../packages/game-entities" }
+    { "path": "../../packages/game-entities" },
+    { "path": "../../packages/game-loot" },
+    { "path": "../../packages/game-terrain" }
   ]
 }

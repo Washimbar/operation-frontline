@@ -91,10 +91,16 @@ export default tseslint.config(
     files: [
       "packages/game-core/src/**/*.ts",
       "packages/game-physics/src/**/*.ts",
+      "packages/game-terrain/src/**/*.ts",
       "packages/game-entities/src/**/*.ts",
       "packages/game-player/src/**/*.ts",
       "packages/game-weapons/src/**/*.ts",
       "packages/game-combat/src/**/*.ts",
+      "packages/game-inventory/src/**/*.ts",
+      "packages/game-loot/src/**/*.ts",
+      "packages/game-safe-zone/src/**/*.ts",
+      "packages/game-vehicles/src/**/*.ts",
+      "packages/game-modes/src/**/*.ts",
     ],
     rules: {
       "no-restricted-imports": [

@@ -12,6 +12,7 @@
   "dependencies": {
     "@frontline/game-core": "workspace:*",
     "@frontline/game-physics": "workspace:*",
+    "@frontline/game-terrain": "workspace:*",
     "@frontline/shared-types": "workspace:*"
   },
   "scripts": {

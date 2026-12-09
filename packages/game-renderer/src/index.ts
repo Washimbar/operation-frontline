@@ -7,7 +7,7 @@ import {
   Engine,
   HemisphericLight,
   type LinesMesh,
-  type Mesh,
+  Mesh,
   MeshBuilder,
   NullEngine,
   PBRMetallicRoughnessMaterial,
@@ -17,8 +17,11 @@ import {
   StandardMaterial,
   TransformNode,
   Vector3,
+  VertexBuffer,
 } from "@babylonjs/core";
 import type { ArenaDefinition, TargetBotState } from "@frontline/game-entities";
+import type { WorldLootItem } from "@frontline/game-loot";
+import type { IslandTerrain } from "@frontline/game-terrain";
 import type { Vec3Like, WeaponCategory } from "@frontline/shared-types";
 
 export type GraphicsQualityPreset = "low" | "medium" | "high" | "ultra";
@@ -113,38 +116,43 @@ export class TacticalArenaRenderer {
   private readonly shadowGenerator: ShadowGenerator | null;
   private readonly sunLight: DirectionalLight;
   private readonly botVisuals = new Map<string, BotVisual>();
+  private readonly lootVisuals = new Map<string, Mesh>();
   private readonly tracers: TracerEntry[] = [];
   private readonly muzzleFlashMesh: Mesh;
   private readonly muzzleLight: PointLight;
   private readonly weaponParts = new Map<WeaponCategory, TransformNode>();
+  private readonly safeZoneWall: Mesh;
+  private readonly aircraftRoot: TransformNode;
+  private readonly parachuteMesh: Mesh;
   private currentQuality: GraphicsQualityPreset;
 
   constructor(
     engine: AbstractEngine,
     arena: ArenaDefinition,
     quality: GraphicsQualityPreset = "high",
+    terrain?: IslandTerrain,
   ) {
     this.currentQuality = quality;
     this.scene = new Scene(engine);
-    this.scene.clearColor = new Color4(0.08, 0.11, 0.16, 1);
+    this.scene.clearColor = new Color4(0.42, 0.58, 0.76, 1);
     this.scene.fogMode = Scene.FOGMODE_EXP2;
-    this.scene.fogColor = new Color3(0.09, 0.12, 0.17);
-    this.scene.fogDensity = 0.0085;
+    this.scene.fogColor = new Color3(0.46, 0.58, 0.72);
+    this.scene.fogDensity = terrain ? 0.0032 : 0.0085;
 
     // Lighting
     const hemi = new HemisphericLight("hemi-light", new Vector3(0, 1, 0), this.scene);
-    hemi.intensity = 0.72;
-    hemi.diffuse = new Color3(0.82, 0.88, 0.98);
-    hemi.groundColor = new Color3(0.18, 0.2, 0.24);
+    hemi.intensity = 0.82;
+    hemi.diffuse = new Color3(0.92, 0.95, 1.0);
+    hemi.groundColor = new Color3(0.24, 0.28, 0.22);
 
     this.sunLight = new DirectionalLight(
       "sun-light",
       new Vector3(-0.45, -0.85, 0.35).normalize(),
       this.scene,
     );
-    this.sunLight.position = new Vector3(25, 40, -20);
-    this.sunLight.intensity = 1.65;
-    this.sunLight.diffuse = new Color3(1.0, 0.94, 0.84);
+    this.sunLight.position = new Vector3(60, 90, -50);
+    this.sunLight.intensity = 1.75;
+    this.sunLight.diffuse = new Color3(1.0, 0.96, 0.88);
 
     const preset = QUALITY_PRESETS[quality];
     this.shadowGenerator = preset.shadowsEnabled
@@ -154,7 +162,11 @@ export class TacticalArenaRenderer {
       this.shadowGenerator.usePercentageCloserFiltering = true;
     }
 
-    this.buildGround(arena);
+    if (terrain) {
+      this.buildIslandTerrain(terrain);
+    } else {
+      this.buildGround(arena);
+    }
     this.buildArenaBlocks(arena);
     this.playerBodyRoot = this.buildHumanoidRig("local-player", new Color3(0.22, 0.56, 0.88));
     this.viewModelRoot = new TransformNode("viewmodel-root", this.scene);
@@ -163,6 +175,10 @@ export class TacticalArenaRenderer {
     this.muzzleFlashMesh = flashMesh;
     this.muzzleLight = light;
     this.setActiveWeaponVisual("assault_rifle");
+
+    this.safeZoneWall = this.buildSafeZoneWall();
+    this.aircraftRoot = this.buildDropAircraft();
+    this.parachuteMesh = this.buildParachuteCanopy();
   }
 
   applyQualityPreset(quality: GraphicsQualityPreset): void {
@@ -174,6 +190,181 @@ export class TacticalArenaRenderer {
 
   getQualityPreset(): GraphicsQualityPreset {
     return this.currentQuality;
+  }
+
+  private buildIslandTerrain(terrain: IslandTerrain): void {
+    const size = terrain.config.halfExtent * 2;
+    const subdivisions = 72;
+    const mesh = MeshBuilder.CreateGround(
+      "island-terrain",
+      { width: size, height: size, subdivisions, updatable: true },
+      this.scene,
+    );
+
+    const positions = mesh.getVerticesData(VertexBuffer.PositionKind);
+    if (positions) {
+      const colors: number[] = [];
+      for (let i = 0; i < positions.length; i += 3) {
+        const vx = positions[i] ?? 0;
+        const vz = positions[i + 2] ?? 0;
+        const vy = terrain.getHeightAt(vx, vz);
+        positions[i + 1] = vy;
+
+        const biome = terrain.getBiomeAt(vx, vz);
+        if (biome === "water") {
+          colors.push(0.14, 0.28, 0.32, 1);
+        } else if (biome === "sand") {
+          colors.push(0.76, 0.68, 0.5, 1);
+        } else if (biome === "rock") {
+          colors.push(0.46, 0.45, 0.43, 1);
+        } else {
+          const shade = 0.85 + Math.min(0.25, vy * 0.03);
+          colors.push(0.26 * shade, 0.42 * shade, 0.22 * shade, 1);
+        }
+      }
+      mesh.updateVerticesData(VertexBuffer.PositionKind, positions);
+      mesh.setVerticesData(VertexBuffer.ColorKind, colors);
+      mesh.createNormals(false);
+    }
+
+    const mat = new StandardMaterial("island-terrain-mat", this.scene);
+    mat.specularColor = new Color3(0.08, 0.08, 0.08);
+    mesh.material = mat;
+    mesh.receiveShadows = true;
+
+    // Surrounding ocean water plane
+    const water = MeshBuilder.CreateGround(
+      "island-ocean",
+      { width: size * 2.4, height: size * 2.4 },
+      this.scene,
+    );
+    water.position.y = terrain.config.waterLevel - 0.05;
+    const waterMat = new StandardMaterial("ocean-mat", this.scene);
+    waterMat.diffuseColor = new Color3(0.08, 0.28, 0.44);
+    waterMat.specularColor = new Color3(0.4, 0.55, 0.65);
+    waterMat.alpha = 0.86;
+    water.material = waterMat;
+  }
+
+  private buildSafeZoneWall(): Mesh {
+    const cyl = MeshBuilder.CreateCylinder(
+      "safe-zone-wall",
+      { diameter: 2, height: 90, tessellation: 48, sideOrientation: Mesh.DOUBLESIDE },
+      this.scene,
+    );
+    const mat = new StandardMaterial("safe-zone-mat", this.scene);
+    mat.emissiveColor = new Color3(0.12, 0.55, 1.0);
+    mat.diffuseColor = new Color3(0.08, 0.42, 0.95);
+    mat.alpha = 0.22;
+    mat.backFaceCulling = false;
+    cyl.material = mat;
+    cyl.position.y = 40;
+    cyl.setEnabled(false);
+    return cyl;
+  }
+
+  private buildDropAircraft(): TransformNode {
+    const root = new TransformNode("drop-aircraft", this.scene);
+    const mat = new PBRMetallicRoughnessMaterial("aircraft-mat", this.scene);
+    mat.baseColor = new Color3(0.32, 0.36, 0.4);
+    mat.metallic = 0.55;
+    mat.roughness = 0.5;
+
+    const fuselage = MeshBuilder.CreateBox(
+      "ac-body",
+      { width: 3.4, height: 2.8, depth: 16 },
+      this.scene,
+    );
+    fuselage.material = mat;
+    fuselage.parent = root;
+
+    const wings = MeshBuilder.CreateBox(
+      "ac-wings",
+      { width: 22, height: 0.5, depth: 3.6 },
+      this.scene,
+    );
+    wings.position.set(0, 0.8, 1);
+    wings.material = mat;
+    wings.parent = root;
+
+    const tail = MeshBuilder.CreateBox(
+      "ac-tail",
+      { width: 7, height: 0.4, depth: 2.2 },
+      this.scene,
+    );
+    tail.position.set(0, 1.2, -7);
+    tail.material = mat;
+    tail.parent = root;
+
+    root.setEnabled(false);
+    return root;
+  }
+
+  private buildParachuteCanopy(): Mesh {
+    const canopy = MeshBuilder.CreateSphere(
+      "parachute-canopy",
+      { diameterX: 4.2, diameterY: 1.8, diameterZ: 2.6, slice: 0.5 },
+      this.scene,
+    );
+    const mat = new StandardMaterial("parachute-mat", this.scene);
+    mat.diffuseColor = new Color3(0.92, 0.52, 0.14);
+    mat.backFaceCulling = false;
+    canopy.material = mat;
+    canopy.parent = this.playerBodyRoot;
+    canopy.position.set(0, 3.6, 0);
+    canopy.setEnabled(false);
+    return canopy;
+  }
+
+  syncSafeZone(centerX: number, centerZ: number, radius: number, visible = true): void {
+    this.safeZoneWall.setEnabled(visible && radius > 0.5);
+    this.safeZoneWall.position.set(centerX, 40, centerZ);
+    this.safeZoneWall.scaling.set(radius, 1, radius);
+  }
+
+  syncAircraft(position: Vec3Like, yaw: number, visible: boolean): void {
+    this.aircraftRoot.setEnabled(visible);
+    this.aircraftRoot.position.set(position.x, position.y, position.z);
+    this.aircraftRoot.rotation.y = yaw;
+  }
+
+  syncParachute(visible: boolean): void {
+    this.parachuteMesh.setEnabled(visible);
+  }
+
+  syncLoot(items: readonly WorldLootItem[], timeSeconds: number): void {
+    const colorMap: Record<WorldLootItem["kind"], Color3> = {
+      medkit: new Color3(0.2, 0.92, 0.45),
+      armor: new Color3(0.25, 0.62, 1.0),
+      helmet: new Color3(0.98, 0.78, 0.2),
+      ammo: new Color3(0.95, 0.45, 0.2),
+    };
+
+    for (const item of items) {
+      let mesh = this.lootVisuals.get(item.id);
+      if (!mesh) {
+        mesh = MeshBuilder.CreateBox(
+          `loot-${item.id}`,
+          { width: 0.55, height: 0.36, depth: 0.55 },
+          this.scene,
+        );
+        const mat = new StandardMaterial(`loot-mat-${item.id}`, this.scene);
+        mat.diffuseColor = colorMap[item.kind];
+        mat.emissiveColor = colorMap[item.kind].scale(0.45);
+        mesh.material = mat;
+        this.lootVisuals.set(item.id, mesh);
+      }
+
+      mesh.setEnabled(!item.collected);
+      if (!item.collected) {
+        mesh.position.set(
+          item.position.x,
+          item.position.y + 0.32 + Math.sin(timeSeconds * 3 + item.position.x) * 0.08,
+          item.position.z,
+        );
+        mesh.rotation.y = timeSeconds * 1.4;
+      }
+    }
   }
 
   private buildGround(arena: ArenaDefinition): void {
@@ -413,10 +604,10 @@ export class TacticalArenaRenderer {
     this.viewModelRoot.setEnabled(!visible);
   }
 
-  syncPlayerBody(position: Vec3Like, yaw: number, crouching: boolean): void {
+  syncPlayerBody(position: Vec3Like, yaw: number, crouching: boolean, prone = false): void {
     this.playerBodyRoot.position.set(position.x, position.y, position.z);
     this.playerBodyRoot.rotation.y = yaw;
-    this.playerBodyRoot.scaling.y = crouching ? 0.68 : 1.0;
+    this.playerBodyRoot.scaling.y = prone ? 0.34 : crouching ? 0.68 : 1.0;
   }
 
   syncViewModel(

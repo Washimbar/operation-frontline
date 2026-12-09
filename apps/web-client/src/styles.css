@@ -111,10 +111,87 @@ body,
   font-weight: 600;
 }
 
-.kill-feed {
+.hud-right-stack {
   position: absolute;
   top: 64px;
   right: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.minimap {
+  padding: 6px;
+  border-radius: 8px;
+  background: rgba(11, 16, 24, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+
+.minimap svg {
+  display: block;
+  border-radius: 4px;
+}
+
+.minimap__footer {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font-size: 0.7rem;
+  color: #7dd3fc;
+  font-weight: 600;
+}
+
+.zone-warning {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 16px;
+  border-radius: 6px;
+  background: rgba(29, 78, 216, 0.86);
+  border: 1px solid #93c5fd;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.drop-banner {
+  position: absolute;
+  bottom: 138px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 22px;
+  border-radius: 8px;
+  background: rgba(11, 16, 24, 0.84);
+  border: 1px solid rgba(250, 204, 21, 0.6);
+  font-size: 0.88rem;
+}
+
+.drop-banner strong {
+  color: #facc15;
+  letter-spacing: 0.1em;
+}
+
+.loot-prompt {
+  position: absolute;
+  bottom: 138px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid #4ade80;
+  color: #dcfce7;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.kill-feed {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -265,7 +342,7 @@ body,
 }
 
 .vitals-panel {
-  width: 250px;
+  width: 310px;
 }
 
 .vital-row {
@@ -309,9 +386,11 @@ body,
 }
 
 .stance-row {
-  margin-top: 4px;
+  margin-top: 6px;
+  display: flex;
+  justify-content: space-between;
   font-size: 0.7rem;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.08em;
   color: #94a3b8;
 }
 
