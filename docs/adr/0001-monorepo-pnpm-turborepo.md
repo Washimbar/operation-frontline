@@ -18,12 +18,11 @@ Clients (web, desktop, mobile), servers (game, API) and an admin panel must shar
 
 ## Consequences
 
-+ One PR can atomically change protocol, server and client.
-+ Turborepo caching keeps CI fast as package count grows.
-− Requires discipline on dependency boundaries (enforced by ADR-0003 lint rules).
+- One PR can atomically change protocol, server and client.
+- Turborepo caching keeps CI fast as package count grows.
+  − Requires discipline on dependency boundaries (enforced by ADR-0003 lint rules).
 
 ## Alternatives considered
 
 - Nx: more features, heavier; not mandated.
 - Polyrepo: version skew between client/server protocol is unacceptable for a real-time game.
-

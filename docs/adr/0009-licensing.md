@@ -13,6 +13,5 @@
 
 ## Consequences
 
-+ Permissive, patent-grant-bearing license suited to a community game.
-− Realistic character/weapon models of production quality are scarce under CC0/CC BY; original art contributions and a placeholder-asset policy are needed (tracked as a risk).
-
+- Permissive, patent-grant-bearing license suited to a community game.
+  − Realistic character/weapon models of production quality are scarce under CC0/CC BY; original art contributions and a placeholder-asset policy are needed (tracked as a risk).

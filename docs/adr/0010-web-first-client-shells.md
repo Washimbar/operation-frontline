@@ -12,6 +12,5 @@
 
 ## Consequences
 
-+ One gameplay implementation; shells stay thin.
-− Mobile WebView GPU performance and WebGPU availability vary (esp. iOS WKWebView); must be measured in Phase 10, with native-shell alternatives considered only with evidence.
-
+- One gameplay implementation; shells stay thin.
+  − Mobile WebView GPU performance and WebGPU availability vary (esp. iOS WKWebView); must be measured in Phase 10, with native-shell alternatives considered only with evidence.

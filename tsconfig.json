@@ -1,0 +1,22 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/shared-types" },
+    { "path": "./packages/game-config" },
+    { "path": "./packages/shared-validation" },
+    { "path": "./packages/game-core" },
+    { "path": "./packages/game-physics" },
+    { "path": "./packages/game-entities" },
+    { "path": "./packages/game-player" },
+    { "path": "./packages/game-weapons" },
+    { "path": "./packages/game-combat" },
+    { "path": "./packages/game-renderer" },
+    { "path": "./packages/game-camera" },
+    { "path": "./packages/game-audio" },
+    { "path": "./packages/test-utils" },
+    { "path": "./apps/api-server" },
+    { "path": "./apps/game-server" },
+    { "path": "./apps/web-client" },
+    { "path": "./tsconfig.tools.json" }
+  ]
+}

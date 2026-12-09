@@ -26,22 +26,21 @@ Out of scope: Babylon.js scene, gameplay, database models, authentication, multi
 
 ## Acceptance criteria
 
-| # | Criterion | Verification |
-| --- | --- | --- |
-| AC1 | `pnpm install --frozen-lockfile` succeeds on Node 24 from a clean clone | CI + local |
-| AC2 | `pnpm lint` passes with zero errors; a deliberate forbidden import (e.g. `@babylonjs/core` in `game-core`) fails lint | CI + boundary test fixture |
-| AC3 | `pnpm typecheck` passes in strict mode (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`) | CI |
-| AC4 | `pnpm test` passes; unit tests exist for fixed-step accumulator, event bus, RNG, Vec3, config validation, env validation | CI output |
-| AC5 | `pnpm build` produces artifacts for all workspaces; second run is a Turborepo cache hit | local log |
-| AC6 | API server: `GET /health` → 200, invalid env → process exits with clear error, `SIGTERM` closes gracefully (tested) | Vitest |
-| AC7 | Game server boots, exposes health, shuts down gracefully (tested) | Vitest |
-| AC8 | Web client builds and a Playwright smoke test loads the page in Chromium | CI |
-| AC9 | Docker images for api-server and game-server build in CI; compose file validates (`docker compose config`) | CI (local blocked until Docker installed) |
-| AC10 | GitHub Actions workflow runs all of the above on PRs and is green | GitHub |
-| AC11 | All dependencies are MIT/Apache-2.0/compatible and listed in `THIRD_PARTY_NOTICES.md`; license check script passes | CI |
-| AC12 | Governance and license files present; README documents setup | review |
+| #    | Criterion                                                                                                                | Verification                              |
+| ---- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| AC1  | `pnpm install --frozen-lockfile` succeeds on Node 24 from a clean clone                                                  | CI + local                                |
+| AC2  | `pnpm lint` passes with zero errors; a deliberate forbidden import (e.g. `@babylonjs/core` in `game-core`) fails lint    | CI + boundary test fixture                |
+| AC3  | `pnpm typecheck` passes in strict mode (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`)              | CI                                        |
+| AC4  | `pnpm test` passes; unit tests exist for fixed-step accumulator, event bus, RNG, Vec3, config validation, env validation | CI output                                 |
+| AC5  | `pnpm build` produces artifacts for all workspaces; second run is a Turborepo cache hit                                  | local log                                 |
+| AC6  | API server: `GET /health` → 200, invalid env → process exits with clear error, `SIGTERM` closes gracefully (tested)      | Vitest                                    |
+| AC7  | Game server boots, exposes health, shuts down gracefully (tested)                                                        | Vitest                                    |
+| AC8  | Web client builds and a Playwright smoke test loads the page in Chromium                                                 | CI                                        |
+| AC9  | Docker images for api-server and game-server build in CI; compose file validates (`docker compose config`)               | CI (local blocked until Docker installed) |
+| AC10 | GitHub Actions workflow runs all of the above on PRs and is green                                                        | GitHub                                    |
+| AC11 | All dependencies are MIT/Apache-2.0/compatible and listed in `THIRD_PARTY_NOTICES.md`; license check script passes       | CI                                        |
+| AC12 | Governance and license files present; README documents setup                                                             | review                                    |
 
 ## Definition of done
 
 All ACs met (or explicitly marked blocked with reason, e.g. AC9 locally without Docker), completion report delivered in the standard A–R format, and explicit approval received before Phase 2.
-

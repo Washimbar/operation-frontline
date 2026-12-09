@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": ["src"],
+  "references": [
+    { "path": "../shared-types" },
+    { "path": "../game-config" },
+    { "path": "../game-core" },
+    { "path": "../game-entities" },
+    { "path": "../game-physics" }
+  ]
+}

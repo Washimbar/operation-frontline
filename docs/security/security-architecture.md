@@ -4,14 +4,14 @@ Status: **Proposed (Phase 0)**. Implemented incrementally: auth (Phase 5), netwo
 
 ## 1. Threat model (summary)
 
-| Asset | Threat | Primary control |
-| --- | --- | --- |
-| Accounts | credential stuffing, brute force, token theft | Argon2id, rate limits, short-lived access tokens, rotating refresh tokens with reuse detection |
-| Match fairness | speed hack, teleport, fire-rate/ammo/damage manipulation, aimbot | server authority, shared config server-side, movement constraints, behavioral monitoring |
-| Game servers | packet flooding, oversized/malformed messages, unauthorized room access | message size/rate limits, typed guards, signed room tickets, connection limits |
-| API | injection, mass assignment, IDOR, abuse | Zod validation (strict objects), ownership checks, RBAC, rate limiting |
-| Secrets | leakage into client bundles / repo | env-only secrets, CI secret scanning, no `VITE_` prefixed secrets |
-| Moderation | false positives, abuse of power | evidence-based enforcement, audit logs, appeals, role separation |
+| Asset          | Threat                                                                  | Primary control                                                                                |
+| -------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Accounts       | credential stuffing, brute force, token theft                           | Argon2id, rate limits, short-lived access tokens, rotating refresh tokens with reuse detection |
+| Match fairness | speed hack, teleport, fire-rate/ammo/damage manipulation, aimbot        | server authority, shared config server-side, movement constraints, behavioral monitoring       |
+| Game servers   | packet flooding, oversized/malformed messages, unauthorized room access | message size/rate limits, typed guards, signed room tickets, connection limits                 |
+| API            | injection, mass assignment, IDOR, abuse                                 | Zod validation (strict objects), ownership checks, RBAC, rate limiting                         |
+| Secrets        | leakage into client bundles / repo                                      | env-only secrets, CI secret scanning, no `VITE_` prefixed secrets                              |
+| Moderation     | false positives, abuse of power                                         | evidence-based enforcement, audit logs, appeals, role separation                               |
 
 ## 2. Authentication
 
@@ -61,4 +61,3 @@ RBAC roles: `player`, `moderator`, `admin` (later `developer`). Route-level guar
 
 - TLS everywhere outside local development: HTTPS for API, WSS for game servers (TLS terminated at the load balancer / ingress).
 - HSTS on the API domain.
-

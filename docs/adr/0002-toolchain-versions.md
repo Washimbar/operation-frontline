@@ -16,11 +16,10 @@ Registry check (2026-12-10): TypeScript `latest` is 7.0.2 (native compiler). `ty
 
 ## Consequences
 
-+ Type-aware lint rules (no-floating-promises, strict-boolean-expressions, etc.) available — important for async server code.
-− Not on the newest compiler; slower type checking than TS 7 native.
+- Type-aware lint rules (no-floating-promises, strict-boolean-expressions, etc.) available — important for async server code.
+  − Not on the newest compiler; slower type checking than TS 7 native.
 
 ## Alternatives
 
 - TypeScript 7 with non-type-aware lint only: rejected — loses valuable safety checks.
 - TypeScript 7 + `--force` peer override: rejected — unsupported configuration.
-

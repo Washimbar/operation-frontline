@@ -79,29 +79,29 @@ All files in section C.
 
 ## O. Remaining issues / risks
 
-| Risk | Impact | Mitigation |
-| --- | --- | --- |
-| Docker missing locally | Cannot run Mongo/Redis/containers locally | Install Docker Desktop, or rely on CI for container checks |
-| Realistic open-licensed assets scarce | Visual quality targets | Original art contributions; documented placeholder policy |
-| WebSocket/TCP head-of-line blocking | Latency spikes on lossy mobile networks | Mitigations + later measured transport evaluation |
-| iOS WebView WebGPU/perf variability | Mobile quality | Capability detection, presets, measure in Phase 10 |
-| 64-player StateView cost | Server CPU | Throttled relevance, measure in Phase 12 |
+| Risk                                  | Impact                                    | Mitigation                                                 |
+| ------------------------------------- | ----------------------------------------- | ---------------------------------------------------------- |
+| Docker missing locally                | Cannot run Mongo/Redis/containers locally | Install Docker Desktop, or rely on CI for container checks |
+| Realistic open-licensed assets scarce | Visual quality targets                    | Original art contributions; documented placeholder policy  |
+| WebSocket/TCP head-of-line blocking   | Latency spikes on lossy mobile networks   | Mitigations + later measured transport evaluation          |
+| iOS WebView WebGPU/perf variability   | Mobile quality                            | Capability detection, presets, measure in Phase 10         |
+| 64-player StateView cost              | Server CPU                                | Throttled relevance, measure in Phase 12                   |
 
 ## P. Acceptance criteria status (Phase 0)
 
-| Item | Status |
-| --- | --- |
-| Repository audit | Done |
+| Item                              | Status                                          |
+| --------------------------------- | ----------------------------------------------- |
+| Repository audit                  | Done                                            |
 | Technology compatibility verified | Done (registry-level; install-level in Phase 1) |
-| Package boundaries | Done |
-| Monorepo design | Done |
-| Database architecture | Done |
-| Multiplayer architecture | Done |
-| Security architecture | Done |
-| ADRs | Done (10, Proposed) |
-| Development commands | Done (planned) |
-| Testing strategy | Done |
-| Phase 1 acceptance criteria | Done |
+| Package boundaries                | Done                                            |
+| Monorepo design                   | Done                                            |
+| Database architecture             | Done                                            |
+| Multiplayer architecture          | Done                                            |
+| Security architecture             | Done                                            |
+| ADRs                              | Done (10, Proposed)                             |
+| Development commands              | Done (planned)                                  |
+| Testing strategy                  | Done                                            |
+| Phase 1 acceptance criteria       | Done                                            |
 
 ## Q. Next-phase proposal
 
@@ -110,4 +110,3 @@ Phase 1 per [phase-1-acceptance-criteria.md](./phase-1-acceptance-criteria.md).
 ## R. Approval request
 
 Approve Phase 0 and the open decisions (ADR-0004, ADR-0005, TypeScript 6.0 pin, pnpm version, extra collections, DCO) before Phase 1 starts.
-

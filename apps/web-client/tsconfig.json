@@ -1,0 +1,27 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "noEmit": true,
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false
+  },
+  "include": ["src", "vite.config.ts"],
+  "references": [
+    { "path": "../../packages/shared-types" },
+    { "path": "../../packages/game-config" },
+    { "path": "../../packages/game-core" },
+    { "path": "../../packages/game-physics" },
+    { "path": "../../packages/game-entities" },
+    { "path": "../../packages/game-player" },
+    { "path": "../../packages/game-weapons" },
+    { "path": "../../packages/game-combat" },
+    { "path": "../../packages/game-renderer" },
+    { "path": "../../packages/game-camera" },
+    { "path": "../../packages/game-audio" }
+  ]
+}

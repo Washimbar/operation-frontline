@@ -16,7 +16,6 @@ Database operations must stay outside the real-time tick, and game-simulation mu
 
 ## Consequences
 
-+ Tick loop isolated from DB latency; game servers are stateless with respect to persistence and easy to scale.
-+ Single owner of data integrity (API).
-− Additional internal endpoint and service authentication to secure.
-
+- Tick loop isolated from DB latency; game servers are stateless with respect to persistence and easy to scale.
+- Single owner of data integrity (API).
+  − Additional internal endpoint and service authentication to secure.

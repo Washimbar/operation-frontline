@@ -17,4 +17,3 @@ Details: `docs/security/security-architecture.md`.
 
 - Long-lived sessions in Redis only: Redis would become authoritative for auth; rejected.
 - bcrypt: mandated Argon2id instead.
-

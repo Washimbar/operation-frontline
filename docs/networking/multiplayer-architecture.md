@@ -37,13 +37,13 @@ sequenceDiagram
 
 ## 3. Tick model
 
-| Parameter | Initial value | Configurable |
-| --- | --- | --- |
-| Simulation rate | 30 Hz | yes (`game-config`) |
-| State patch (replication) rate | 20 Hz (tunable 10–30) | yes |
-| Client input send rate | every sim tick, batched with last 2–3 commands for loss resilience | yes |
-| Interpolation delay | ~100 ms (2 patches) adaptive to jitter | yes |
-| Max input buffer per player | 8 ticks | yes |
+| Parameter                      | Initial value                                                      | Configurable        |
+| ------------------------------ | ------------------------------------------------------------------ | ------------------- |
+| Simulation rate                | 30 Hz                                                              | yes (`game-config`) |
+| State patch (replication) rate | 20 Hz (tunable 10–30)                                              | yes                 |
+| Client input send rate         | every sim tick, batched with last 2–3 commands for loss resilience | yes                 |
+| Interpolation delay            | ~100 ms (2 patches) adaptive to jitter                             | yes                 |
+| Max input buffer per player    | 8 ticks                                                            | yes                 |
 
 The server loop uses `room.setSimulationInterval` at the fixed step; per-tick work is measured and exported as a Prometheus histogram (`game_tick_duration_ms`). Budget: p99 < 10 ms per room at 32 players on reference hardware (to be measured, Phase 11).
 
@@ -51,13 +51,13 @@ The server loop uses `room.setSimulationInterval` at the fixed step; per-tick wo
 
 Client → server messages are small, typed and versioned in `game-protocol`:
 
-| Type | Payload | Validation |
-| --- | --- | --- |
-| `input` | `seq:u32, tick:u32, move:(i8,i8), yaw:f32, pitch:f32, buttons:u16` (+ redundant previous commands) | size cap, finite numbers, range clamps, monotonic `seq`, rate limit |
-| `fire` | folded into `buttons` + view angles of that tick | server derives origin from its own state |
-| `switchWeapon` | slot index | ownership check |
-| `chat` (later) | text | length, rate, moderation |
-| `ping` | client timestamp | rate limit |
+| Type           | Payload                                                                                            | Validation                                                          |
+| -------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `input`        | `seq:u32, tick:u32, move:(i8,i8), yaw:f32, pitch:f32, buttons:u16` (+ redundant previous commands) | size cap, finite numbers, range clamps, monotonic `seq`, rate limit |
+| `fire`         | folded into `buttons` + view angles of that tick                                                   | server derives origin from its own state                            |
+| `switchWeapon` | slot index                                                                                         | ownership check                                                     |
+| `chat` (later) | text                                                                                               | length, rate, moderation                                            |
+| `ping`         | client timestamp                                                                                   | rate limit                                                          |
 
 Hot-path validation uses hand-written guards (no allocation-heavy parsing per message); Zod is reserved for HTTP and config. Messages over the size limit or failing validation are dropped and counted; repeated violations disconnect the client and emit an audit event.
 
@@ -72,11 +72,11 @@ Hot-path validation uses hand-written guards (no allocation-heavy parsing per me
 
 Assume ~24 bytes per changed remote player per patch at 20 Hz:
 
-| Players | Visible remote players | Downstream per client |
-| --- | --- | --- |
-| 32 | 31 (worst case, no culling) | ≈ 15 KB/s (≈ 120 kbps) |
-| 64 | 63 (worst case) | ≈ 30 KB/s (≈ 240 kbps) |
-| 64 | ~20 (with interest management) | ≈ 10 KB/s |
+| Players | Visible remote players         | Downstream per client  |
+| ------- | ------------------------------ | ---------------------- |
+| 32      | 31 (worst case, no culling)    | ≈ 15 KB/s (≈ 120 kbps) |
+| 64      | 63 (worst case)                | ≈ 30 KB/s (≈ 240 kbps) |
+| 64      | ~20 (with interest management) | ≈ 10 KB/s              |
 
 Actual numbers will be measured with the load-test harness (Phase 11–12) and reported with environment details.
 
@@ -100,7 +100,7 @@ Remote entities are rendered `interpDelay` in the past by interpolating between 
 
 ## 9. Transport evaluation
 
-Colyseus 0.18 uses **WebSocket over TCP**. This is *not* equivalent to UDP:
+Colyseus 0.18 uses **WebSocket over TCP**. This is _not_ equivalent to UDP:
 
 - Head-of-line blocking: one lost TCP segment stalls all later messages until retransmitted, causing bursty latency under packet loss.
 - No unreliable/unordered channel: stale inputs/snapshots are still delivered.
@@ -119,4 +119,3 @@ Colyseus 0.18 uses **WebSocket over TCP**. This is *not* equivalent to UDP:
 - Room allocation via Colyseus driver selects least-loaded process; matchmaking region-aware.
 - `SIGTERM` → stop new rooms → drain → flush results → exit.
 - 32-player and 64-player capacity tested separately; claims only with data.
-

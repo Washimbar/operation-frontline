@@ -1,0 +1,19 @@
+{
+  "name": "@frontline/game-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@colyseus/core": "^0.18.30",
+    "@colyseus/ws-transport": "^0.18.5",
+    "@frontline/game-config": "workspace:*",
+    "@frontline/shared-validation": "workspace:*",
+    "pino": "^10.4.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -b",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit"
+  }
+}

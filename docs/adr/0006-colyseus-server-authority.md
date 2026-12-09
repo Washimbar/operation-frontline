@@ -18,7 +18,6 @@ Colyseus is mandated. Version 0.18 (`@colyseus/core`) with `@colyseus/schema` 5 
 
 ## Consequences
 
-+ Built-in room lifecycle, matchmaking primitives, reconnection, delta encoding.
-− WebSocket/TCP transport (head-of-line blocking) — mitigations and future evaluation documented in `docs/networking/multiplayer-architecture.md` §9.
-− StateView recomputation must be throttled for 64 players (measured in Phase 12).
-
+- Built-in room lifecycle, matchmaking primitives, reconnection, delta encoding.
+  − WebSocket/TCP transport (head-of-line blocking) — mitigations and future evaluation documented in `docs/networking/multiplayer-architecture.md` §9.
+  − StateView recomputation must be throttled for 64 players (measured in Phase 12).

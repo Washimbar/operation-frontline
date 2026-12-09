@@ -1,0 +1,33 @@
+{
+  "name": "@frontline/web-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@frontline/game-audio": "workspace:*",
+    "@frontline/game-camera": "workspace:*",
+    "@frontline/game-combat": "workspace:*",
+    "@frontline/game-config": "workspace:*",
+    "@frontline/game-core": "workspace:*",
+    "@frontline/game-entities": "workspace:*",
+    "@frontline/game-physics": "workspace:*",
+    "@frontline/game-player": "workspace:*",
+    "@frontline/game-renderer": "workspace:*",
+    "@frontline/game-weapons": "workspace:*",
+    "@frontline/shared-types": "workspace:*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite": "^8.4.2"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  }
+}

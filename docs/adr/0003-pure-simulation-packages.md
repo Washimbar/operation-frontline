@@ -5,7 +5,7 @@
 
 ## Context
 
-Client-side prediction is only accurate if the client runs the *same* movement/weapon logic as the server. The server runs in Node without a GPU or DOM. Requirements also demand separation of gameplay from rendering and networking.
+Client-side prediction is only accurate if the client runs the _same_ movement/weapon logic as the server. The server runs in Node without a GPU or DOM. Requirements also demand separation of gameplay from rendering and networking.
 
 ## Decision
 
@@ -16,11 +16,10 @@ Client-side prediction is only accurate if the client runs the *same* movement/w
 
 ## Consequences
 
-+ Identical logic on client and server; unit-testable in Node without rendering.
-+ Server bundle stays small.
-− Some duplication of math utilities that Babylon already provides; conversion cost at the presentation boundary (negligible per frame).
+- Identical logic on client and server; unit-testable in Node without rendering.
+- Server bundle stays small.
+  − Some duplication of math utilities that Babylon already provides; conversion cost at the presentation boundary (negligible per frame).
 
 ## Alternatives
 
 - Use Babylon `NullEngine` on the server: ties authority to a rendering engine, heavier per room, harder to test; rejected.
-
