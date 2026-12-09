@@ -92,6 +92,9 @@ importers:
 
   apps/web-client:
     dependencies:
+      '@frontline/game-animation':
+        specifier: workspace:*
+        version: link:../../packages/game-animation
       '@frontline/game-audio':
         specifier: workspace:*
         version: link:../../packages/game-audio
@@ -156,6 +159,21 @@ importers:
       vite:
         specifier: ^8.4.2
         version: 8.4.2(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
+
+  packages/game-animation:
+    dependencies:
+      '@babylonjs/core':
+        specifier: ^9.39.0
+        version: 9.39.0
+      '@babylonjs/loaders':
+        specifier: ^9.39.0
+        version: 9.39.0(@babylonjs/core@9.39.0)(babylonjs-gltf2interface@9.39.0)
+      '@frontline/game-player':
+        specifier: workspace:*
+        version: link:../game-player
+      '@frontline/shared-types':
+        specifier: workspace:*
+        version: link:../shared-types
 
   packages/game-audio:
     dependencies:
@@ -279,6 +297,9 @@ importers:
       '@babylonjs/core':
         specifier: ^9.39.0
         version: 9.39.0
+      '@frontline/game-animation':
+        specifier: workspace:*
+        version: link:../game-animation
       '@frontline/game-config':
         specifier: workspace:*
         version: link:../game-config
@@ -357,6 +378,12 @@ packages:
 
   '@babylonjs/core@9.39.0':
     resolution: {integrity: sha512-tXII0dqWPRdBy2LuOrLhPWttFAkCz8rE0oiJuAOGb9gzX7UHqqbY7czJ71Jkmepgp2k66HwUSFvoUnUglmos4A==}
+
+  '@babylonjs/loaders@9.39.0':
+    resolution: {integrity: sha512-yHqR1mdy3ZFzfWGP8zHgemaeH/vGhItVHpAoM6i5lWTpNTIvG7d/h1HTv0kyT1a185htlv0oQVazTX75EWYoWg==}
+    peerDependencies:
+      '@babylonjs/core': ^9.0.0
+      babylonjs-gltf2interface: ^9.0.0
 
   '@better-auth/utils@0.5.3':
     resolution: {integrity: sha512-UnfEmnnjA7guhVS3Z4R4y1yOA1AZPoST/4W/BVTSQK3cEjnnmh7QEStC7cGMkV2J3jRS1EoyfnnohzatpC/nTw==}
@@ -1145,6 +1172,9 @@ packages:
 
   avvio@9.3.1:
     resolution: {integrity: sha512-QyTKW61/qlba+cUQBm/sT9X8lri4UdomqSDwCnrnj1IvLVDRRiXRkz4CgBRWB+/cmfC7SK5WQc8T1vSdGvaUcQ==}
+
+  babylonjs-gltf2interface@9.39.0:
+    resolution: {integrity: sha512-Ltyvv01bP+byvLuU0jgrTrO9VGIk/U3zhbMrjNkQwDXp6WoeyyeLjo/hcJJsqdZTYRbmrsgi2QGLYXi7uc1a8A==}
 
   balanced-match@4.0.4:
     resolution: {integrity: sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA==}
@@ -2247,6 +2277,11 @@ snapshots:
 
   '@babylonjs/core@9.39.0': {}
 
+  '@babylonjs/loaders@9.39.0(@babylonjs/core@9.39.0)(babylonjs-gltf2interface@9.39.0)':
+    dependencies:
+      '@babylonjs/core': 9.39.0
+      babylonjs-gltf2interface: 9.39.0
+
   '@better-auth/utils@0.5.3':
     dependencies:
       '@noble/hashes': 2.5.0
@@ -2920,6 +2955,8 @@ snapshots:
     dependencies:
       '@fastify/error': 4.3.0
       fastq: 1.20.3
+
+  babylonjs-gltf2interface@9.39.0: {}
 
   balanced-match@4.0.4: {}
 

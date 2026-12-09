@@ -25,4 +25,3 @@ describe("game-safe-zone", () => {
     expect(zone.getSnapshot().phaseIndex).toBe(2);
   });
 });
-

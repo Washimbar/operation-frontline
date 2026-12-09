@@ -24,6 +24,7 @@
     { "path": "../../packages/game-inventory" },
     { "path": "../../packages/game-loot" },
     { "path": "../../packages/game-safe-zone" },
+    { "path": "../../packages/game-animation" },
     { "path": "../../packages/game-renderer" },
     { "path": "../../packages/game-camera" },
     { "path": "../../packages/game-audio" }

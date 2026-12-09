@@ -26,4 +26,3 @@ describe("game-inventory", () => {
     expect(getVestMaxArmor(3)).toBe(100);
   });
 });
-

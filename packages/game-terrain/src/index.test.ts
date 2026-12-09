@@ -20,4 +20,3 @@ describe("game-terrain", () => {
     expect(terrain.getChunkCoord(10, -5)).toEqual({ cx: 0, cz: -1 });
   });
 });
-

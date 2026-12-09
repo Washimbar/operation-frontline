@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@frontline/game-animation": "workspace:*",
     "@frontline/game-audio": "workspace:*",
     "@frontline/game-camera": "workspace:*",
     "@frontline/game-combat": "workspace:*",

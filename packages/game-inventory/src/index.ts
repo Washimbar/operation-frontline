@@ -61,4 +61,3 @@ export function tryUseMedkit(
   target.health = Math.min(target.maxHealth, target.health + 65);
   return true;
 }
-

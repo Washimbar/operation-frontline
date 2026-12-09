@@ -23,7 +23,7 @@ test("Battle Royale Solstice Island boots, toggles TPS/FPS camera, and deploys i
   await expect(page.getByRole("button", { name: /Camera: FPS/i })).toBeVisible();
 
   // Deploy into drop aircraft & verify Battle Royale HUD
-  await page.getByRole("button", { name: "Deploy to Island" }).click();
+  await page.getByRole("button", { name: "Deploy via Aircraft" }).click();
   await expect(page.getByText("IN DROP AIRCRAFT")).toBeVisible();
   await expect(page.getByLabel("Tactical minimap")).toBeVisible();
   await expect(page.getByText("M41 Tactical Carbine")).toBeVisible();

@@ -1,3 +1,4 @@
+import { resolveAnimationState } from "@frontline/game-animation";
 import { TacticalAudioEngine } from "@frontline/game-audio";
 import { CameraManager, type CameraMode } from "@frontline/game-camera";
 import { applyDamageWithArmor, resolveHitscanShot } from "@frontline/game-combat";
@@ -156,6 +157,7 @@ export class GameClient {
   private seq = 0;
   private yaw = 0;
   private pitch = -0.25;
+  private crouchToggle = false;
   private proneToggle = false;
   private elapsedSeconds = 0;
   private aircraftProgress = 0;
@@ -219,6 +221,7 @@ export class GameClient {
     // Start in TPS for Battle Royale drop & over-the-shoulder perspective (switchable to FPS with V)
     this.cameraManager.setMode("tps");
     this.renderer.setPlayerBodyVisible(true);
+    void this.renderer.tryLoadExternalCharacterModel("/assets/characters/manifest.json");
     this.renderer.syncBots(this.bots);
     this.renderer.syncLoot(this.lootItems, 0);
 
@@ -241,6 +244,22 @@ export class GameClient {
     if (this.phase === "victory" || this.phase === "eliminated") {
       this.resetMatch();
     }
+    this.phase = "playing";
+    this.requestPointerLockSafe();
+    this.emitSnapshot();
+  }
+
+  deployOnGround(): void {
+    this.audio.unlock();
+    if (this.phase === "victory" || this.phase === "eliminated") {
+      this.resetMatch();
+    }
+    this.player.position = { ...this.arena.playerSpawn };
+    this.player.deploymentState = "ground";
+    this.player.grounded = true;
+    this.yaw = 0;
+    this.pitch = 0;
+    this.aircraftProgress = 1;
     this.phase = "playing";
     this.requestPointerLockSafe();
     this.emitSnapshot();
@@ -296,6 +315,7 @@ export class GameClient {
     this.safeZone = new SafeZoneController(135, this.rng);
     this.aircraftProgress = 0;
     this.zoneDamageAccum = 0;
+    this.crouchToggle = false;
     this.proneToggle = false;
     this.yaw = Math.PI * 0.25;
     this.pitch = -0.25;
@@ -381,8 +401,20 @@ export class GameClient {
 
     if (e.code === "KeyV") {
       this.toggleCameraMode();
-    } else if (e.code === "KeyZ" && this.player.deploymentState === "ground") {
+    } else if (e.code === "KeyC" && this.player.deploymentState === "ground") {
+      this.crouchToggle = !this.crouchToggle;
+      if (this.crouchToggle) {
+        this.proneToggle = false;
+      }
+      this.emitSnapshot();
+    } else if (
+      (e.code === "KeyZ" || e.code === "KeyX") &&
+      this.player.deploymentState === "ground"
+    ) {
       this.proneToggle = !this.proneToggle;
+      if (this.proneToggle) {
+        this.crouchToggle = false;
+      }
       this.emitSnapshot();
     } else if (e.code === "KeyF" && this.player.deploymentState === "ground") {
       this.tryPickupNearbyLoot();
@@ -547,11 +579,26 @@ export class GameClient {
       this.cameraManager.update(dtSeconds);
 
       const eye = getPlayerEyePosition(this.player, DEFAULT_SIMULATION_CONFIG.movement);
+      const horizSpeed = Math.hypot(this.player.velocity.x, this.player.velocity.z);
+      const animState = resolveAnimationState({
+        alive: this.player.alive,
+        deploymentState: this.player.deploymentState,
+        grounded: this.player.grounded,
+        crouching: this.player.crouching,
+        prone: this.player.prone,
+        sprinting: this.player.sprinting,
+        horizontalSpeed: horizSpeed,
+      });
       this.renderer.syncPlayerBody(
         this.player.position,
         this.player.yaw,
         this.player.crouching,
         this.player.prone,
+        this.player.pitch,
+        horizSpeed,
+        this.elapsedSeconds,
+        this.loadout.muzzleFlashTimer > 0,
+        animState,
       );
       this.renderer.syncViewModel(
         eye,
@@ -633,7 +680,14 @@ export class GameClient {
       (this.keys.has("KeyD") || this.keys.has("ArrowRight") ? 1 : 0) -
       (this.keys.has("KeyA") || this.keys.has("ArrowLeft") ? 1 : 0);
 
-    if (this.keys.has("Space") && this.proneToggle) {
+    if (this.keys.has("Space") && (this.proneToggle || this.crouchToggle)) {
+      this.proneToggle = false;
+      this.crouchToggle = false;
+    }
+
+    const sprintingKey = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+    if (sprintingKey && moveZ > 0.1 && (this.crouchToggle || this.proneToggle)) {
+      this.crouchToggle = false;
       this.proneToggle = false;
     }
 
@@ -644,9 +698,9 @@ export class GameClient {
       moveZ,
       yaw: this.yaw,
       pitch: this.pitch,
-      jump: this.keys.has("Space"),
-      sprint: this.keys.has("ShiftLeft") || this.keys.has("ShiftRight"),
-      crouch: this.keys.has("KeyC") || this.keys.has("ControlLeft"),
+      jump: this.keys.has("Space") && !this.crouchToggle && !this.proneToggle,
+      sprint: sprintingKey,
+      crouch: this.crouchToggle || this.keys.has("ControlLeft"),
       prone: this.proneToggle,
       fire: this.firePressed,
       aim: this.aimPressed,

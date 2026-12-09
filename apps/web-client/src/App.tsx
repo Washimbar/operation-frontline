@@ -293,11 +293,22 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
                 }}
               >
                 {hud.phase === "menu"
-                  ? "Deploy to Island"
+                  ? "Deploy via Aircraft"
                   : hud.phase === "paused"
                     ? "Resume Match"
                     : "Drop Again"}
               </button>
+              {hud.phase === "menu" ? (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    client.deployOnGround();
+                  }}
+                >
+                  Deploy on Ground (Instant)
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="btn"

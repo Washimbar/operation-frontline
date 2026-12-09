@@ -27,4 +27,3 @@ describe("game-loot", () => {
     expect(tryCollectLoot(first.position, first.id, items, 3)).toBeNull();
   });
 });
-

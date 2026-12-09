@@ -118,4 +118,3 @@ export function tryCollectLoot(
   item.collected = true;
   return item;
 }
-
