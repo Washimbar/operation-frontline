@@ -1,7 +1,7 @@
 {
   "version": "0.1.0",
   "characters": {
-    "soldier": null
+    "soldier": "/assets/characters/operators/soldier-proxy.glb"
   },
   "weapons": {
     "assault_rifle": null,

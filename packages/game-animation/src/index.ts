@@ -32,6 +32,19 @@ export interface AnimStateInput {
   readonly horizontalSpeed: number;
 }
 
+export type UpperBodyActionState = "none" | "aim_ads" | "firing" | "reloading";
+
+export function resolveUpperBodyAction(input: {
+  readonly reloading: boolean;
+  readonly firing: boolean;
+  readonly aiming: boolean;
+}): UpperBodyActionState {
+  if (input.reloading) return "reloading";
+  if (input.firing) return "firing";
+  if (input.aiming) return "aim_ads";
+  return "none";
+}
+
 export function resolveAnimationState(input: AnimStateInput): CharacterAnimState {
   if (!input.alive) return "dead";
   if (input.deploymentState === "parachuting") return "parachute";

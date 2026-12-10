@@ -11,6 +11,6 @@ Non-commercial (NC), no-derivatives (ND), proprietary, or unclear-provenance ass
 
 ## Asset Registry
 
-| Path                                                  | Author / Source | License | Modifications |
-| ----------------------------------------------------- | --------------- | ------- | ------------- |
-| _(none yet — Phase 1 contains no binary game assets)_ | —               | —       | —             |
+| Path                                                                   | Author / Source                                          | License | Modifications                                                                                       |
+| ---------------------------------------------------------------------- | -------------------------------------------------------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `apps/web-client/public/assets/characters/operators/soldier-proxy.glb` | Operation Frontline (`scripts/generate-soldier-glb.mjs`) | CC0 1.0 | Development proxy operator GLB with articulated joints, attachment sockets, and Idle/Walk/Run clips |

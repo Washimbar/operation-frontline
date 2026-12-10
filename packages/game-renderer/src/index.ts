@@ -41,21 +41,68 @@ import {
   collectManifestUrls,
   fetchAssetManifest,
 } from "./assets.js";
+import { CharacterEquipment } from "./characters/CharacterEquipment.js";
+import { CharacterFactory } from "./characters/CharacterFactory.js";
+import {
+  type CharacterLodDecision,
+  CharacterLodManager,
+  DEFAULT_LOD_THRESHOLDS,
+  type LodThresholds,
+} from "./characters/CharacterLOD.js";
+import { CharacterMaterials } from "./characters/CharacterMaterials.js";
+import {
+  type CharacterAppearanceConfig,
+  type CharacterPoseInput,
+  type EquipmentItemConfig,
+  type EquipmentSlot,
+  type ICharacterRig,
+  type LodTier,
+  REQUIRED_HUMANOID_BONES,
+  SKELETON_VERSION,
+  type SkeletonValidationResult,
+  WEAPON_MOUNT_SOCKETS,
+  validateSkeleton,
+} from "./characters/CharacterTypes.js";
+import { FpsArmRig } from "./characters/FpsArmRig.js";
 import {
   createAtmosphericSkyDome,
   createOceanWaterMaterial,
   createTerrainDetailTexture,
   createWeatheredMaterials,
 } from "./materials.js";
+import {
+  type DetailedHumanoidRig,
+  buildDetailedWeaponMesh,
+  createDetailedOperatorRig,
+} from "./soldier.js";
 
 export {
   AssetManager,
+  CharacterEquipment,
+  CharacterFactory,
+  CharacterLodManager,
+  CharacterMaterials,
+  DEFAULT_LOD_THRESHOLDS,
   EMPTY_ASSET_MANIFEST,
+  FpsArmRig,
+  REQUIRED_HUMANOID_BONES,
+  SKELETON_VERSION,
+  WEAPON_MOUNT_SOCKETS,
   collectManifestUrls,
   fetchAssetManifest,
+  validateSkeleton,
   type AssetLoadProgress,
   type AudioAssetManifest,
+  type CharacterAppearanceConfig,
+  type CharacterLodDecision,
+  type CharacterPoseInput,
+  type EquipmentItemConfig,
+  type EquipmentSlot,
   type GameAssetManifest,
+  type ICharacterRig,
+  type LodThresholds,
+  type LodTier,
+  type SkeletonValidationResult,
 };
 
 export type GraphicsQualityPreset = "low" | "medium" | "high" | "ultra";
@@ -130,21 +177,8 @@ export function createBabylonEngine(
   return { engine, backend: "webgl2" };
 }
 
-interface HumanoidRig {
-  readonly root: TransformNode;
-  readonly bodyPivot: TransformNode;
-  readonly headPivot: TransformNode;
-  readonly hipL: TransformNode;
-  readonly hipR: TransformNode;
-  readonly kneeL: TransformNode;
-  readonly kneeR: TransformNode;
-  readonly weaponHolder: TransformNode;
-  readonly weaponMeshes: Map<WeaponCategory, TransformNode>;
-  readonly muzzleFlash: Mesh;
-}
-
 interface BotVisual {
-  readonly rig: HumanoidRig;
+  readonly rig: DetailedHumanoidRig;
   readonly bodyMat: PBRMetallicRoughnessMaterial;
   readonly headMat: PBRMetallicRoughnessMaterial;
   readonly baseBodyColor: Color3;
@@ -167,7 +201,7 @@ export class TacticalArenaRenderer {
   readonly scene: Scene;
   readonly playerBodyRoot: TransformNode;
   readonly viewModelRoot: TransformNode;
-  private readonly playerRig: HumanoidRig;
+  private readonly playerRig: DetailedHumanoidRig;
   private readonly shadowGenerator: ShadowGenerator | null;
   private readonly sunLight: DirectionalLight;
   private readonly botVisuals = new Map<string, BotVisual>();
@@ -175,6 +209,11 @@ export class TacticalArenaRenderer {
   private readonly vehicleVisuals = new Map<string, { node: TransformNode; kind: VehicleKind }>();
   private readonly arenaBlockVisuals: { block: ArenaBlock; mesh: Mesh }[] = [];
   private readonly assetManager: AssetManager;
+  private readonly characterMaterials: CharacterMaterials;
+  private readonly characterFactory: CharacterFactory;
+  private readonly lodManager: CharacterLodManager;
+  private readonly fpsArmRig: FpsArmRig;
+  private playerCharacter: ICharacterRig;
   private loadedManifest: GameAssetManifest | null = null;
   private readonly tracers: TracerEntry[] = [];
   private readonly areaEffects: EffectEntry[] = [];
@@ -198,6 +237,8 @@ export class TacticalArenaRenderer {
     this.currentQuality = quality;
     this.scene = new Scene(engine);
     this.assetManager = new AssetManager(this.scene);
+    this.characterMaterials = new CharacterMaterials(this.scene);
+    this.lodManager = new CharacterLodManager();
 
     // ACES Filmic tone mapping for cinematic outdoor contrast
     this.scene.imageProcessingConfiguration.toneMappingEnabled = true;
@@ -244,9 +285,22 @@ export class TacticalArenaRenderer {
       this.buildGround(arena);
     }
     this.buildArenaBlocks(arena);
-    this.playerRig = this.buildHumanoidRig("local-player", new Color3(0.22, 0.56, 0.88));
+    this.characterFactory = new CharacterFactory(this.scene, this.shadowGenerator);
+    this.playerRig = createDetailedOperatorRig(
+      this.scene,
+      "local-player",
+      new Color3(0.32, 0.36, 0.28),
+      false,
+      this.shadowGenerator,
+    );
+    this.playerCharacter = this.characterFactory.createCharacter("local-player-lod", {
+      isEnemy: false,
+      castShadows: false,
+    });
+    this.playerCharacter.setVisible(false);
     this.playerBodyRoot = this.playerRig.root;
     this.viewModelRoot = new TransformNode("viewmodel-root", this.scene);
+    this.fpsArmRig = new FpsArmRig(this.scene, this.viewModelRoot, this.characterMaterials);
 
     const { flashMesh, light } = this.buildWeaponViewModels();
     this.muzzleFlashMesh = flashMesh;
@@ -801,381 +855,23 @@ export class TacticalArenaRenderer {
     }
   }
 
-  private buildHumanoidRig(name: string, accentColor: Color3): HumanoidRig {
-    const root = new TransformNode(name, this.scene);
-    const bodyPivot = new TransformNode(`${name}-pivot`, this.scene);
-    bodyPivot.parent = root;
-
-    const uniformMat = new PBRMetallicRoughnessMaterial(`${name}-body-mat`, this.scene);
-    uniformMat.baseColor = new Color3(0.24, 0.28, 0.23);
-    uniformMat.roughness = 0.85;
-    uniformMat.metallic = 0.05;
-
-    const pantsMat = new PBRMetallicRoughnessMaterial(`${name}-pants-mat`, this.scene);
-    pantsMat.baseColor = new Color3(0.2, 0.22, 0.19);
-    pantsMat.roughness = 0.88;
-    pantsMat.metallic = 0.04;
-
-    const vestMat = new PBRMetallicRoughnessMaterial(`${name}-accent-mat`, this.scene);
-    vestMat.baseColor = accentColor;
-    vestMat.roughness = 0.65;
-    vestMat.metallic = 0.12;
-
-    const skinMat = new PBRMetallicRoughnessMaterial(`${name}-skin-mat`, this.scene);
-    skinMat.baseColor = new Color3(0.76, 0.58, 0.45);
-    skinMat.roughness = 0.72;
-    skinMat.metallic = 0.02;
-
-    const darkGearMat = new PBRMetallicRoughnessMaterial(`${name}-gear-mat`, this.scene);
-    darkGearMat.baseColor = new Color3(0.11, 0.12, 0.14);
-    darkGearMat.roughness = 0.55;
-    darkGearMat.metallic = 0.35;
-
-    const gunMetal = new PBRMetallicRoughnessMaterial(`${name}-gun-metal`, this.scene);
-    gunMetal.baseColor = new Color3(0.12, 0.14, 0.17);
-    gunMetal.metallic = 0.82;
-    gunMetal.roughness = 0.35;
-
-    const meshes: Mesh[] = [];
-
-    // Pelvis / Waist belt
-    const pelvis = MeshBuilder.CreateCylinder(
-      `${name}-pelvis`,
-      { diameterTop: 0.36, diameterBottom: 0.34, height: 0.18, tessellation: 12 },
-      this.scene,
-    );
-    pelvis.position.y = 0.88;
-    pelvis.scaling.set(1.1, 1, 0.78);
-    pelvis.parent = bodyPivot;
-    pelvis.material = darkGearMat;
-    meshes.push(pelvis);
-
-    // Tapered human torso + tactical plate carrier vest
-    const torso = MeshBuilder.CreateCylinder(
-      `${name}-torso`,
-      { diameterTop: 0.42, diameterBottom: 0.34, height: 0.52, tessellation: 12 },
-      this.scene,
-    );
-    torso.position.y = 1.2;
-    torso.scaling.set(1.12, 1, 0.68);
-    torso.parent = bodyPivot;
-    torso.material = uniformMat;
-    meshes.push(torso);
-
-    const vest = MeshBuilder.CreateBox(
-      `${name}-vest`,
-      { width: 0.42, height: 0.4, depth: 0.31 },
-      this.scene,
-    );
-    vest.position.y = 1.22;
-    vest.parent = bodyPivot;
-    vest.material = vestMat;
-    meshes.push(vest);
-
-    // Tactical field backpack
-    const backpack = MeshBuilder.CreateBox(
-      `${name}-pack`,
-      { width: 0.32, height: 0.4, depth: 0.18 },
-      this.scene,
-    );
-    backpack.position.set(0, 1.22, -0.22);
-    backpack.parent = bodyPivot;
-    backpack.material = darkGearMat;
-    meshes.push(backpack);
-
-    // Neck + Head + Ballistic Helmet + Combat Goggles
-    const headPivot = new TransformNode(`${name}-head-pivot`, this.scene);
-    headPivot.parent = bodyPivot;
-    headPivot.position.set(0, 1.48, 0);
-
-    const neck = MeshBuilder.CreateCylinder(
-      `${name}-neck`,
-      { diameter: 0.12, height: 0.1, tessellation: 10 },
-      this.scene,
-    );
-    neck.position.y = 0.03;
-    neck.parent = headPivot;
-    neck.material = skinMat;
-    meshes.push(neck);
-
-    const head = MeshBuilder.CreateSphere(
-      `${name}-head`,
-      { diameterX: 0.22, diameterY: 0.26, diameterZ: 0.24, segments: 12 },
-      this.scene,
-    );
-    head.position.y = 0.17;
-    head.parent = headPivot;
-    head.material = skinMat;
-    meshes.push(head);
-
-    const helmet = MeshBuilder.CreateSphere(
-      `${name}-helmet`,
-      { diameterX: 0.27, diameterY: 0.24, diameterZ: 0.28, slice: 0.62, segments: 12 },
-      this.scene,
-    );
-    helmet.position.set(0, 0.2, -0.01);
-    helmet.parent = headPivot;
-    helmet.material = vestMat;
-    meshes.push(helmet);
-
-    const goggles = MeshBuilder.CreateBox(
-      `${name}-goggles`,
-      { width: 0.21, height: 0.065, depth: 0.07 },
-      this.scene,
-    );
-    goggles.position.set(0, 0.2, 0.11);
-    goggles.parent = headPivot;
-    goggles.material = darkGearMat;
-    meshes.push(goggles);
-
-    // Jointed legs (Hip -> Thigh -> Knee -> Calf -> Combat Boot)
-    const makeLeg = (
-      side: "L" | "R",
-      xOffset: number,
-    ): { hip: TransformNode; knee: TransformNode } => {
-      const hip = new TransformNode(`${name}-hip-${side}`, this.scene);
-      hip.parent = bodyPivot;
-      hip.position.set(xOffset, 0.84, 0);
-
-      const thigh = MeshBuilder.CreateCapsule(
-        `${name}-thigh-${side}`,
-        { radius: 0.085, height: 0.44, tessellation: 10 },
-        this.scene,
-      );
-      thigh.position.y = -0.2;
-      thigh.parent = hip;
-      thigh.material = pantsMat;
-      meshes.push(thigh);
-
-      const knee = new TransformNode(`${name}-knee-${side}`, this.scene);
-      knee.parent = hip;
-      knee.position.set(0, -0.4, 0);
-
-      const kneePad = MeshBuilder.CreateSphere(
-        `${name}-kneepad-${side}`,
-        { diameter: 0.13, segments: 8 },
-        this.scene,
-      );
-      kneePad.position.set(0, 0, 0.04);
-      kneePad.parent = knee;
-      kneePad.material = darkGearMat;
-      meshes.push(kneePad);
-
-      const calf = MeshBuilder.CreateCapsule(
-        `${name}-calf-${side}`,
-        { radius: 0.072, height: 0.42, tessellation: 10 },
-        this.scene,
-      );
-      calf.position.y = -0.19;
-      calf.parent = knee;
-      calf.material = pantsMat;
-      meshes.push(calf);
-
-      const boot = MeshBuilder.CreateBox(
-        `${name}-boot-${side}`,
-        { width: 0.13, height: 0.12, depth: 0.26 },
-        this.scene,
-      );
-      boot.position.set(0, -0.39, 0.05);
-      boot.parent = knee;
-      boot.material = darkGearMat;
-      meshes.push(boot);
-
-      return { hip, knee };
-    };
-
-    const leftLeg = makeLeg("L", -0.13);
-    const rightLeg = makeLeg("R", 0.13);
-
-    // Sculpted shoulders, upper arms, forearms & gloved hands gripping rifle
-    const makeArm = (side: "L" | "R", shoulderX: number, handX: number, handZ: number): void => {
-      const shoulder = MeshBuilder.CreateSphere(
-        `${name}-shoulder-${side}`,
-        { diameter: 0.15, segments: 8 },
-        this.scene,
-      );
-      shoulder.position.set(shoulderX, 1.38, 0);
-      shoulder.parent = bodyPivot;
-      shoulder.material = uniformMat;
-      meshes.push(shoulder);
-
-      const upperArm = MeshBuilder.CreateCapsule(
-        `${name}-uarm-${side}`,
-        { radius: 0.06, height: 0.3, tessellation: 8 },
-        this.scene,
-      );
-      upperArm.position.set((shoulderX + handX) * 0.5, 1.28, handZ * 0.35);
-      upperArm.rotation.set(0.65, side === "L" ? 0.35 : -0.15, side === "L" ? -0.25 : 0.2);
-      upperArm.parent = bodyPivot;
-      upperArm.material = uniformMat;
-      meshes.push(upperArm);
-
-      const forearm = MeshBuilder.CreateCapsule(
-        `${name}-farm-${side}`,
-        { radius: 0.052, height: 0.28, tessellation: 8 },
-        this.scene,
-      );
-      forearm.position.set(handX, 1.18, handZ * 0.78);
-      forearm.rotation.set(1.32, side === "L" ? 0.55 : -0.05, 0);
-      forearm.parent = bodyPivot;
-      forearm.material = uniformMat;
-      meshes.push(forearm);
-
-      const glove = MeshBuilder.CreateSphere(
-        `${name}-glove-${side}`,
-        { diameter: 0.095, segments: 8 },
-        this.scene,
-      );
-      glove.position.set(handX, 1.17, handZ);
-      glove.parent = bodyPivot;
-      glove.material = darkGearMat;
-      meshes.push(glove);
-    };
-
-    makeArm("L", -0.27, 0.12, 0.56);
-    makeArm("R", 0.27, 0.22, 0.36);
-
-    // Third-person weapon mounted in right hand
-    const weaponHolder = new TransformNode(`${name}-weapon-holder`, this.scene);
-    weaponHolder.parent = bodyPivot;
-    weaponHolder.position.set(0.21, 1.18, 0.46);
-
-    const weaponMeshes = new Map<WeaponCategory, TransformNode>();
-    const makeTpsGun = (
-      category: WeaponCategory,
-      bodyLen: number,
-      barrelLen: number,
-      hasScope: boolean,
-    ): TransformNode => {
-      const node = new TransformNode(`${name}-tps-${category}`, this.scene);
-      node.parent = weaponHolder;
-
-      const rec = MeshBuilder.CreateBox(
-        `${name}-tps-${category}-rec`,
-        { width: 0.075, height: 0.11, depth: bodyLen },
-        this.scene,
-      );
-      rec.material = gunMetal;
-      rec.parent = node;
-
-      const barrel = MeshBuilder.CreateCylinder(
-        `${name}-tps-${category}-bar`,
-        { diameter: 0.03, height: barrelLen },
-        this.scene,
-      );
-      barrel.rotation.x = Math.PI / 2;
-      barrel.position.set(0, 0.02, bodyLen * 0.5 + barrelLen * 0.5 - 0.02);
-      barrel.material = gunMetal;
-      barrel.parent = node;
-
-      if (hasScope) {
-        const scope = MeshBuilder.CreateCylinder(
-          `${name}-tps-${category}-scope`,
-          { diameter: 0.046, height: 0.28 },
-          this.scene,
-        );
-        scope.rotation.x = Math.PI / 2;
-        scope.position.set(0, 0.095, 0.05);
-        scope.material = gunMetal;
-        scope.parent = node;
-      }
-
-      node.setEnabled(category === "assault_rifle");
-      return node;
-    };
-
-    weaponMeshes.set("assault_rifle", makeTpsGun("assault_rifle", 0.54, 0.34, false));
-    weaponMeshes.set("pistol", makeTpsGun("pistol", 0.24, 0.14, false));
-    weaponMeshes.set("sniper_rifle", makeTpsGun("sniper_rifle", 0.64, 0.56, true));
-
-    const flashMat = new StandardMaterial(`${name}-tps-flash-mat`, this.scene);
-    flashMat.emissiveColor = new Color3(1.0, 0.8, 0.25);
-    flashMat.disableLighting = true;
-    const muzzleFlash = MeshBuilder.CreateSphere(
-      `${name}-tps-flash`,
-      { diameter: 0.22, segments: 6 },
-      this.scene,
-    );
-    muzzleFlash.material = flashMat;
-    muzzleFlash.parent = weaponHolder;
-    muzzleFlash.position.set(0, 0.02, 0.72);
-    muzzleFlash.setEnabled(false);
-
-    for (const part of meshes) {
-      part.receiveShadows = true;
-      this.shadowGenerator?.addShadowCaster(part);
-    }
-
-    return {
-      root,
-      bodyPivot,
-      headPivot,
-      hipL: leftLeg.hip,
-      hipR: rightLeg.hip,
-      kneeL: leftLeg.knee,
-      kneeR: rightLeg.knee,
-      weaponHolder,
-      weaponMeshes,
-      muzzleFlash,
-    };
-  }
-
   private buildWeaponViewModels(): { flashMesh: Mesh; light: PointLight } {
     const gunMetal = new PBRMetallicRoughnessMaterial("gun-metal", this.scene);
-    gunMetal.baseColor = new Color3(0.14, 0.16, 0.19);
-    gunMetal.metallic = 0.8;
-    gunMetal.roughness = 0.38;
+    gunMetal.baseColor = new Color3(0.15, 0.17, 0.19);
+    gunMetal.metallic = 0.82;
+    gunMetal.roughness = 0.34;
 
     const gunAccent = new PBRMetallicRoughnessMaterial("gun-accent", this.scene);
-    gunAccent.baseColor = new Color3(0.28, 0.31, 0.26);
-    gunAccent.metallic = 0.25;
+    gunAccent.baseColor = new Color3(0.24, 0.26, 0.22);
+    gunAccent.metallic = 0.2;
     gunAccent.roughness = 0.72;
 
-    const makeGun = (
-      category: WeaponCategory,
-      bodyLen: number,
-      barrelLen: number,
-      hasScope: boolean,
-    ): TransformNode => {
-      const node = new TransformNode(`vm-${category}`, this.scene);
-      node.parent = this.viewModelRoot;
-
-      const receiver = MeshBuilder.CreateBox(
-        `vm-${category}-rec`,
-        { width: 0.08, height: 0.11, depth: bodyLen },
-        this.scene,
+    for (const cat of ["assault_rifle", "pistol", "sniper_rifle"] as const) {
+      this.weaponParts.set(
+        cat,
+        buildDetailedWeaponMesh(this.scene, "vm", cat, this.viewModelRoot, gunMetal, gunAccent),
       );
-      receiver.material = gunAccent;
-      receiver.parent = node;
-
-      const barrel = MeshBuilder.CreateCylinder(
-        `vm-${category}-barrel`,
-        { diameter: 0.028, height: barrelLen },
-        this.scene,
-      );
-      barrel.rotation.x = Math.PI / 2;
-      barrel.position.set(0, 0.02, bodyLen * 0.5 + barrelLen * 0.5 - 0.02);
-      barrel.material = gunMetal;
-      barrel.parent = node;
-
-      if (hasScope) {
-        const scope = MeshBuilder.CreateCylinder(
-          `vm-${category}-scope`,
-          { diameter: 0.045, height: 0.26 },
-          this.scene,
-        );
-        scope.rotation.x = Math.PI / 2;
-        scope.position.set(0, 0.09, 0.04);
-        scope.material = gunMetal;
-        scope.parent = node;
-      }
-
-      return node;
-    };
-
-    this.weaponParts.set("assault_rifle", makeGun("assault_rifle", 0.44, 0.28, false));
-    this.weaponParts.set("pistol", makeGun("pistol", 0.2, 0.12, false));
-    this.weaponParts.set("sniper_rifle", makeGun("sniper_rifle", 0.52, 0.52, true));
+    }
 
     const flashMat = new StandardMaterial("muzzle-flash-mat", this.scene);
     flashMat.emissiveColor = new Color3(1.0, 0.78, 0.25);
@@ -1188,10 +884,10 @@ export class TacticalArenaRenderer {
     );
     flashMesh.material = flashMat;
     flashMesh.parent = this.viewModelRoot;
-    flashMesh.position.set(0, 0.02, 0.65);
+    flashMesh.position.set(0, 0.02, 0.68);
     flashMesh.setEnabled(false);
 
-    const light = new PointLight("muzzle-light", new Vector3(0, 0.02, 0.68), this.scene);
+    const light = new PointLight("muzzle-light", new Vector3(0, 0.02, 0.7), this.scene);
     light.parent = this.viewModelRoot;
     light.diffuse = new Color3(1.0, 0.75, 0.35);
     light.range = 8;
@@ -1406,12 +1102,32 @@ export class TacticalArenaRenderer {
   }
 
   syncBots(bots: readonly TargetBotState[]): void {
+    const camPos = this.scene.activeCamera?.position;
+    const lodMap = new Map<string, LodTier>();
+    const culledSet = new Set<string>();
+    if (camPos) {
+      const decisions = this.lodManager.evaluateBatch(
+        { x: camPos.x, y: camPos.y, z: camPos.z },
+        bots,
+      );
+      for (const d of decisions) {
+        lodMap.set(d.id, d.lodTier);
+        if (d.culled) culledSet.add(d.id);
+      }
+    }
+
     for (const bot of bots) {
       let visual = this.botVisuals.get(bot.id);
       if (!visual) {
-        const baseBody = new Color3(0.24, 0.22, 0.24);
-        const baseHead = new Color3(0.86, 0.24, 0.22);
-        const rig = this.buildHumanoidRig(`bot-${bot.id}`, baseHead);
+        const baseBody = new Color3(0.88, 0.88, 0.86);
+        const baseHead = new Color3(0.55, 0.22, 0.2);
+        const rig = createDetailedOperatorRig(
+          this.scene,
+          `bot-${bot.id}`,
+          baseHead,
+          true,
+          this.shadowGenerator,
+        );
         const bodyMat = this.scene.getMaterialByName(
           `bot-${bot.id}-body-mat`,
         ) as PBRMetallicRoughnessMaterial;
@@ -1428,11 +1144,14 @@ export class TacticalArenaRenderer {
         this.botVisuals.set(bot.id, visual);
       }
 
-      visual.rig.root.setEnabled(bot.alive);
-      if (!bot.alive) {
+      const visible = bot.alive && !culledSet.has(bot.id);
+      visual.rig.root.setEnabled(visible);
+      if (!visible) {
         continue;
       }
 
+      const tier = lodMap.get(bot.id) ?? 0;
+      visual.rig.weaponHolder.setEnabled(tier <= 2);
       visual.rig.root.position.set(bot.position.x, bot.position.y, bot.position.z);
       visual.rig.root.rotation.y = bot.yaw;
 
@@ -1495,6 +1214,9 @@ export class TacticalArenaRenderer {
   dispose(): void {
     this.glbPlayerAnim?.dispose();
     this.glbPlayerAnim = null;
+    this.playerCharacter.dispose();
+    this.fpsArmRig.dispose();
+    this.characterMaterials.dispose();
     this.assetManager.dispose();
     for (const t of this.tracers) {
       t.mesh.dispose();
