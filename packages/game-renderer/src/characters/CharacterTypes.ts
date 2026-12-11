@@ -93,15 +93,23 @@ export interface SkeletonValidationResult {
   readonly totalRequired: number;
 }
 
+const BONE_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  lowerarm_l: ["forearm_l"],
+  lowerarm_r: ["forearm_r"],
+};
+
 export function validateSkeleton(skeleton: Pick<Skeleton, "bones">): SkeletonValidationResult {
   const present = new Set(skeleton.bones.map((b) => b.name.toLowerCase()));
   const missingBones: string[] = [];
 
   for (const boneName of REQUIRED_HUMANOID_BONES) {
-    // Accept exact canonical names or Mixamo-prefixed equivalents
-    const found =
-      present.has(boneName) ||
-      [...present].some((n) => n.endsWith(boneName) || n.includes(boneName.replace("_", "")));
+    const candidates = [boneName, ...(BONE_ALIASES[boneName] ?? [])];
+    // Accept exact canonical names, forearm/lowerarm equivalents, or Mixamo-prefixed names
+    const found = candidates.some(
+      (cand) =>
+        present.has(cand) ||
+        [...present].some((n) => n.endsWith(cand) || n.includes(cand.replace("_", ""))),
+    );
     if (!found) {
       missingBones.push(boneName);
     }

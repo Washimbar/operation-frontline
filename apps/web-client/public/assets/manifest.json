@@ -1,10 +1,10 @@
 {
   "version": "0.1.0",
   "characters": {
-    "soldier": "/assets/characters/operators/soldier-proxy.glb"
+    "soldier": "/assets/characters/operators/soldier-realistic.glb"
   },
   "weapons": {
-    "assault_rifle": null,
+    "assault_rifle": "/assets/weapons/rifle-realistic.glb",
     "pistol": null,
     "sniper_rifle": null
   },

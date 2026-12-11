@@ -294,7 +294,7 @@ def finish_bmesh_object(
         mod = obj.modifiers.new(name="Solidify", type="SOLIDIFY")
         mod.thickness = solidify_thickness
         mod.offset = solidify_offset
-        mod.use_even_offset = True
+        mod.use_even_offset = False
         mod.use_quality_normals = True
 
     if subdiv_levels > 0:
@@ -365,8 +365,11 @@ def ang_diff(a: float, b: float) -> float:
 
 
 def smoothstep(edge0: float, edge1: float, x: float) -> float:
-    """Hermite smoothstep clamped to [0, 1]."""
-    t = max(0.0, min(1.0, (x - edge0) / max(edge1 - edge0, 1e-6)))
+    """Hermite smoothstep supporting both ascending (edge0 < edge1) and descending edges."""
+    denom = edge1 - edge0
+    if abs(denom) < 1e-9:
+        return 0.0 if x < edge0 else 1.0
+    t = max(0.0, min(1.0, (x - edge0) / denom))
     return t * t * (3.0 - 2.0 * t)
 
 
@@ -621,15 +624,25 @@ def _height_to_normal_rgba(height: np.ndarray, strength: float = 2.2) -> np.ndar
     return np.clip(rgba, 0.0, 1.0)
 
 
+TEXTURE_EXPORT_DIR = REPO_ROOT / "assets" / "blender" / "textures"
+
+
 def _create_packed_image(name: str, rgba: np.ndarray, colorspace: str = "sRGB") -> bpy.types.Image:
-    """Create a Blender Image datablock from a float32 (H, W, 4) array and pack it internally."""
+    """Write a float32 (H, W, 4) RGBA image to PNG on disk, load with proper colorspace, and pack it."""
     h, w, _ = rgba.shape
+    TEXTURE_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    png_path = TEXTURE_EXPORT_DIR / f"{name}.png"
     img = bpy.data.images.new(name=name, width=w, height=h, alpha=True, float_buffer=False)
     img.pixels.foreach_set(np.ascontiguousarray(rgba, dtype=np.float32).ravel())
+    img.update()
+    img.filepath_raw = str(png_path)
+    img.file_format = "PNG"
+    img.save()
     try:
         img.colorspace_settings.name = colorspace
     except TypeError:
         img.colorspace_settings.name = "Non-Color" if colorspace != "sRGB" else "sRGB"
+    img.reload()
     img.pack()
     return img
 
@@ -683,7 +696,8 @@ def _build_pbr_material(
     img_norm = _create_packed_image(f"{name}_Normal", norm_rgba, colorspace="Non-Color")
 
     mat = bpy.data.materials.new(name=name)
-    mat.use_nodes = True
+    if bpy.app.version < (5, 0, 0):
+        mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
 
@@ -762,7 +776,7 @@ def create_materials(cfg: SoldierConfig) -> dict[str, bpy.types.Material]:
     base[..., 1] += (skin_macro - 0.5) * 0.042 - (skin_warm - 0.5) * 0.015
     base[..., 2] += (skin_macro - 0.5) * 0.032 - (skin_warm - 0.5) * 0.028
     # Subtle micro-pore darkening
-    base *= 0.96 + 0.05 * skin_pores
+    base *= (0.96 + 0.05 * skin_pores)[..., None]
     skin_rough = 0.50 + 0.16 * skin_macro + 0.06 * (1.0 - skin_pores)
     materials["skin"] = _build_pbr_material(
         "Mat_Human_Skin", base, skin_pores, skin_rough, 0.0, normal_strength=0.95, subsurface=0.14
@@ -803,16 +817,41 @@ def create_materials(cfg: SoldierConfig) -> dict[str, bpy.types.Material]:
     # Slightly oilier forehead/nose T-zone
     t_zone = np.exp(-((dx_f / 0.16) ** 2 + ((v - 0.68) / 0.11) ** 2)) + nose_r
     face_rough = np.clip(face_rough - t_zone * 0.08, 0.34, 0.72)
-    face_ao = np.clip(0.84 + 0.16 * skin_pores - np.clip(orb_l + orb_r, 0.0, 1.0) * 0.28, 0.3, 1.0)
+
+    # Focused anatomical crease shading (lash lines, nostrils, mouth parting line, mentolabial)
+    mouth_crease = np.exp(-((np.abs(dx_f) / 0.072) ** 3.4 + ((v - 0.317) / 0.0055) ** 2))
+    nostril_l = np.exp(-(((dx_f - 0.028) / 0.011) ** 2 + ((v - 0.398) / 0.011) ** 2))
+    nostril_r = np.exp(-(((dx_f + 0.028) / 0.011) ** 2 + ((v - 0.398) / 0.011) ** 2))
+    lash_l = np.exp(-((np.abs(dx_f - 0.116) / 0.036) ** 2.6 + ((v - 0.562) / 0.0085) ** 2))
+    lash_r = np.exp(-((np.abs(dx_f + 0.116) / 0.036) ** 2.6 + ((v - 0.562) / 0.0085) ** 2))
+    under_lip = np.exp(-((dx_f / 0.055) ** 2 + ((v - 0.270) / 0.014) ** 2))
+    crease_dark = np.clip(
+        mouth_crease * 0.58 + (nostril_l + nostril_r) * 0.65 + (lash_l + lash_r) * 0.45 + under_lip * 0.22,
+        0.0,
+        0.78,
+    )
+    face_rgb *= (1.0 - crease_dark)[..., None]
+
+    # Short military high-and-tight buzzcut fade across back of head and upper temples
+    abs_dx = np.abs(dx_f)
+    hair_back = (1.0 / (1.0 + np.exp(-(abs_dx - 0.42) * 18.0))) * (1.0 / (1.0 + np.exp(-(v - 0.34) * 26.0)))
+    hair_crown = 1.0 / (1.0 + np.exp(-(v - 0.72) * 24.0))
+    buzz_mask = np.clip(hair_back * 0.90 + hair_crown * 0.95, 0.0, 0.96)
+    buzz_grain = _tileable_fbm(sz, 128, 2, s + 9)
+    hair_col = np.array([0.11, 0.085, 0.065], dtype=np.float32) * (0.78 + 0.38 * buzz_grain)[..., None]
+    face_rgb = face_rgb * (1.0 - buzz_mask)[..., None] + hair_col * buzz_mask[..., None]
+    face_rough = face_rough * (1.0 - buzz_mask) + 0.84 * buzz_mask
+
+    face_ao = np.clip(0.84 + 0.16 * skin_pores - np.clip(orb_l + orb_r, 0.0, 1.0) * 0.28 - crease_dark * 0.45, 0.2, 1.0)
     materials["face"] = _build_pbr_material(
         "Mat_Human_Face",
         face_rgb,
-        np.clip(skin_pores - jaw_stubble * 0.2 * stubble_grain, 0.0, 1.0),
+        np.clip(skin_pores - jaw_stubble * 0.2 * stubble_grain - buzz_mask * 0.25 * buzz_grain, 0.0, 1.0),
         face_rough,
         0.0,
         ao=face_ao,
-        normal_strength=1.1,
-        subsurface=0.16,
+        normal_strength=1.05,
+        subsurface=0.14,
     )
 
     # 3. Eye texture (u/v polar map centered at (0.5, 0.5) on cornea apex)
@@ -821,23 +860,25 @@ def create_materials(cfg: SoldierConfig) -> dict[str, bpy.types.Material]:
     er = np.sqrt(ex * ex + ey * ey)
     eang = np.arctan2(ey, ex)
     iris_fibers = 0.5 + 0.5 * np.sin(eang * 42.0 + _tileable_fbm(sz, 16, 2, s + 5) * 5.0)
-    eye_rgb = np.full((sz, sz, 3), [0.87, 0.85, 0.82], dtype=np.float32)
-    # Peripheral sclera slight warmth
-    sclera_edge = np.clip((er - 0.42) / 0.55, 0.0, 1.0)
+    eye_rgb = np.full((sz, sz, 3), [0.80, 0.78, 0.75], dtype=np.float32)
+    # Peripheral sclera warmth + subtle upper-lid cast shadow to prevent wide-eyed glare
+    sclera_edge = np.clip((er - 0.46) / 0.52, 0.0, 1.0)
     eye_rgb[..., 0] += sclera_edge * 0.04
     eye_rgb[..., 1] -= sclera_edge * 0.10
     eye_rgb[..., 2] -= sclera_edge * 0.11
-    # Iris disc (hazel-olive-brown)
-    iris_mask = er < 0.34
+    lid_shadow = np.clip((ey - 0.08) / 0.52, 0.0, 1.0) * 0.36
+    # Iris disc (rich hazel-olive-brown, natural adult proportion)
+    iris_mask = er < 0.43
     iris_col = np.zeros_like(eye_rgb)
-    radial_t = np.clip(er / 0.34, 0.0, 1.0)
-    iris_col[..., 0] = 0.26 - 0.10 * radial_t + 0.08 * iris_fibers
-    iris_col[..., 1] = 0.21 - 0.07 * radial_t + 0.07 * iris_fibers
-    iris_col[..., 2] = 0.12 - 0.04 * radial_t + 0.04 * iris_fibers
-    limbal = np.clip((er - 0.27) / 0.07, 0.0, 1.0)
-    iris_col *= (1.0 - limbal * 0.62)[..., None]
+    radial_t = np.clip(er / 0.43, 0.0, 1.0)
+    iris_col[..., 0] = 0.24 - 0.09 * radial_t + 0.07 * iris_fibers
+    iris_col[..., 1] = 0.19 - 0.06 * radial_t + 0.06 * iris_fibers
+    iris_col[..., 2] = 0.11 - 0.04 * radial_t + 0.03 * iris_fibers
+    limbal = np.clip((er - 0.35) / 0.08, 0.0, 1.0)
+    iris_col *= (1.0 - limbal * 0.68)[..., None]
     eye_rgb[iris_mask] = iris_col[iris_mask]
-    eye_rgb[er < 0.125] = [0.02, 0.02, 0.02]
+    eye_rgb[er < 0.17] = [0.018, 0.018, 0.020]
+    eye_rgb *= (1.0 - lid_shadow)[..., None]
     materials["eye"] = _build_pbr_material(
         "Mat_Human_Eye",
         eye_rgb,
@@ -1515,10 +1556,10 @@ def _eval_head_surface(u: float, v: float, scale: float, center: Vector) -> Vect
     if sin_el < 0.05:
         lower_t = smoothstep(0.05, -0.88, sin_el)
         front_mask = smoothstep(-0.35, 0.65, cos_az)
-        rx *= 1.0 - lower_t * (0.28 + 0.18 * front_mask)
+        rx *= 1.0 - lower_t * (0.18 + 0.11 * front_mask)
         # Subtle angular gonial jaw flare at sides of lower face
-        jaw_corner = gauss(abs(az), 1.12, 0.28) * gauss(v, 0.29, 0.085)
-        rx += jaw_corner * 0.014
+        jaw_corner = gauss(abs(az), 1.08, 0.30) * gauss(v, 0.27, 0.095)
+        rx += jaw_corner * 0.016
         # Pull occipital skull base inward so head meets neck naturally
         back_mask = smoothstep(0.1, -0.75, cos_az)
         ry *= 1.0 - lower_t * back_mask * 0.42
@@ -1557,13 +1598,13 @@ def _eval_head_surface(u: float, v: float, scale: float, center: Vector) -> Vect
         inner_canthus = gauss(a_abs, 0.215, 0.055) * gauss(v, eye_v - 0.004, 0.025)
         fwd -= inner_canthus * 0.0065
 
-        # Sculpted upper and lower eyelids framing the eyeball opening
+        # Sculpted upper and lower eyelids framing the eyeball opening (focused neutral gaze)
         eyelid_span = math.exp(-(((a_abs - eye_az) / 0.105) ** 4))
-        lid_arch = 0.012 * (1.0 - ((a_abs - eye_az) / 0.12) ** 2)
-        upper_lid = gauss(v, eye_v + 0.018 + max(-0.006, lid_arch * 0.45), 0.011) * eyelid_span
-        lower_lid = gauss(v, eye_v - 0.020 - max(-0.004, lid_arch * 0.20), 0.010) * eyelid_span
-        palpebral_slit = gauss(v, eye_v, 0.009) * math.exp(-(((a_abs - eye_az) / 0.088) ** 4))
-        fwd += upper_lid * 0.0095 + lower_lid * 0.0072 - palpebral_slit * 0.012
+        lid_arch = 0.011 * (1.0 - ((a_abs - eye_az) / 0.12) ** 2)
+        upper_lid = gauss(v, eye_v + 0.015 + max(-0.005, lid_arch * 0.42), 0.0105) * eyelid_span
+        lower_lid = gauss(v, eye_v - 0.018 - max(-0.004, lid_arch * 0.18), 0.0098) * eyelid_span
+        palpebral_slit = gauss(v, eye_v, 0.0080) * math.exp(-(((a_abs - eye_az) / 0.088) ** 4))
+        fwd += upper_lid * 0.0118 + lower_lid * 0.0082 - palpebral_slit * 0.0135
 
         # Nose bridge, dorsum, rounded tip, alar wings, and recessed nostril cavities
         bridge_v = smoothstep(0.585, 0.52, v) * (1.0 - smoothstep(0.45, 0.40, v))
@@ -1613,12 +1654,12 @@ def _eval_head_surface(u: float, v: float, scale: float, center: Vector) -> Vect
         corner = gauss(a_abs, 0.235, 0.032) * gauss(v, 0.316, 0.014)
         fwd -= corner * 0.0048
 
-        # Mentolabial crease & resolute projecting chin
+        # Mentolabial crease & resolute squared masculine chin
         mento = gauss(v, 0.268, 0.018) * smoothstep(0.32, 0.0, a_abs)
-        fwd -= mento * 0.0062
-        chin = gauss(a_abs, 0.0, 0.21) * gauss(v, 0.195, 0.058)
-        fwd += chin * 0.0155
-        z -= chin * 0.005
+        fwd -= mento * 0.0058
+        chin = math.exp(-((a_abs / 0.31) ** 2.8)) * gauss(v, 0.195, 0.062)
+        fwd += chin * 0.0135
+        z += smoothstep(0.16, 0.04, v) * 0.007
 
         # Crisp inferior mandibular jaw border
         jaw_line = smoothstep(1.22, 0.35, a_abs) * gauss(v, 0.22 + 0.06 * (a_abs / 1.2), 0.028)
@@ -1742,10 +1783,10 @@ def create_head(
     head_obj = finish_bmesh_object(bm, "Head_Sculpted", materials["face"], collection, smooth=True, subdiv_levels=cfg.subdiv_level)
     objs = [head_obj]
 
-    # Seat glossy iris-mapped eyeballs inside recessed orbital sockets facing -Y
-    eye_r = 0.0118 * s
+    # Seat glossy iris-mapped eyeballs naturally nestled behind sculpted eyelids facing -Y
+    eye_r = 0.0114 * s
     for side, tag in ((+1, "L"), (-1, "R")):
-        eye_center = center + Vector((side * 0.0308 * s, -0.0802 * s, 0.0168 * s))
+        eye_center = center + Vector((side * 0.0274 * s, -0.0698 * s, 0.0165 * s))
         ebm = bmesh.new()
         euv = ebm.loops.layers.uv.verify()
         e_rings, e_segs = 14, 20
@@ -1790,18 +1831,18 @@ def create_head(
         brow_radii: list[float] = []
         for ib in range(7):
             t = ib / 6.0
-            u_b = 0.5 + side * (0.025 + t * 0.068)
-            v_b = 0.606 + 0.015 * math.sin(t * math.pi * 0.88) - 0.005 * t
+            u_b = 0.5 + side * (0.026 + t * 0.066)
+            v_b = 0.592 + 0.012 * math.sin(t * math.pi * 0.88) - 0.004 * t
             surf = _eval_head_surface(u_b, v_b, s, center)
-            surf.y -= 0.0022 * s
-            brow_pts.append((surf.x, surf.y, surf.z))
-            brow_radii.append(0.75 + 0.45 * math.sin(t * math.pi) ** 0.6)
+            surf.y -= 0.0038 * s
+            brow_pts.append((float(surf.x), float(surf.y), float(surf.z)))
+            brow_radii.append(0.88 + 0.45 * math.sin(t * math.pi) ** 0.6)
         objs.append(
             make_curve_mesh(
                 f"Head_Eyebrow_{tag}",
                 brow_pts,
-                bevel_depth=0.0031 * s,
-                extrude=0.0014 * s,
+                bevel_depth=0.0034 * s,
+                extrude=0.0018 * s,
                 collection=collection,
                 material=materials["hair"],
                 radii=brow_radii,
@@ -2099,37 +2140,44 @@ def create_uniform(
         t_rings.append(ring)
     loft_closed_profile_rings(sbm, t_rings, u_repeat=2.2, v_repeat=1.6)
 
-    # Long folded tactical sleeves + bicep cargo pockets + reinforced cuff & elbow patch panels
+    # Long folded tactical sleeves (thin solidified shell) + separate solid volumetric bicep pockets
+    spock_bm = bmesh.new()
     for side, key in ((+1, "l"), (-1, "r")):
         frame = body_info[f"arm_{key}"]
         sleeve_rings: list[list[Vector]] = []
-        sleeve_steps = 22
+        sleeve_steps = 24
         for i in range(sleeve_steps):
-            sf = 0.01 + (i / (sleeve_steps - 1)) * 0.94
-            # Interpolate arm station radii
-            rud, rfb = ARM_STATIONS[-1][1], ARM_STATIONS[-1][2]
-            for a, b in zip(ARM_STATIONS, ARM_STATIONS[1:]):
-                if a[0] <= sf <= b[0]:
-                    lt = (sf - a[0]) / max(b[0] - a[0], 1e-6)
-                    rud = a[1] * (1.0 - lt) + b[1] * lt
-                    rfb = a[2] * (1.0 - lt) + b[2] * lt
-                    break
-            ease = (0.0135 if sf < 0.88 else 0.0075) * s
+            sf = -0.06 + (i / (sleeve_steps - 1)) * 1.075
+            # Clamp properly at shoulder (sf < first) and wrist (sf > last)
+            if sf <= ARM_STATIONS[0][0]:
+                t_in = smoothstep(-0.06, ARM_STATIONS[0][0], sf)
+                rud = ARM_STATIONS[0][1] * (0.76 + 0.24 * t_in)
+                rfb = ARM_STATIONS[0][2] * (0.82 + 0.18 * t_in)
+            elif sf >= ARM_STATIONS[-1][0]:
+                rud, rfb = ARM_STATIONS[-1][1], ARM_STATIONS[-1][2]
+            else:
+                rud, rfb = ARM_STATIONS[0][1], ARM_STATIONS[0][2]
+                for a, b in zip(ARM_STATIONS, ARM_STATIONS[1:]):
+                    if a[0] <= sf <= b[0]:
+                        lt = (sf - a[0]) / max(b[0] - a[0], 1e-6)
+                        rud = a[1] * (1.0 - lt) + b[1] * lt
+                        rfb = a[2] * (1.0 - lt) + b[2] * lt
+                        break
+            ease = (0.0135 if sf < 0.90 else 0.0075) * s
             sleeve_rings.append(_eval_arm_ring(frame, sf, rud, rfb, 18, s, extra_offset=ease, cloth_folds=True))
         loft_closed_profile_rings(sbm, sleeve_rings, flip_winding=(side == -1), u_repeat=1.2, v_repeat=2.0)
 
-        # Angled upper-arm tactical bicep utility pocket
+        # Angled upper-arm tactical bicep utility pocket seated flush on outer sleeve
         pocket_pos = frame["origin"] + frame["dir"] * (frame["length"] * 0.25) + frame["u_up"] * (0.068 * s)
         drop_rad = math.radians(cfg.arm_drop_deg)
-        rot_y = side * (math.pi * 0.5 - drop_rad)
         add_rounded_pouch_mesh(
-            sbm,
+            spock_bm,
             pocket_pos,
-            (0.088 * s, 0.022 * s, 0.125 * s),
-            rot_euler=(0.0, rot_y, side * math.pi * 0.5),
+            (0.118 * s, 0.082 * s, 0.022 * s),
+            rot_euler=(0.0, side * drop_rad, 0.0),
             corner_power=0.38,
-            bulge=0.05,
-            has_flap=True,
+            bulge=0.08,
+            has_flap=False,
         )
 
     shirt_obj = finish_bmesh_object(
@@ -2142,6 +2190,7 @@ def create_uniform(
         solidify_offset=1.0,
     )
     objs.append(shirt_obj)
+    objs.append(finish_bmesh_object(spock_bm, "Uniform_Shirt_Pockets", materials["camo"], collection, smooth=True))
 
     # Raised dark quarter-zip placket trim resting along front exterior collar contour
     zip_pts = []
@@ -2174,26 +2223,32 @@ def create_uniform(
         w_rings.append(ring)
     loft_closed_profile_rings(pbm, w_rings, cap_start=True, u_repeat=2.2, v_repeat=0.8)
 
-    # Folded tactical trouser legs ending tucked neatly inside combat boot collar (z ≈ 0.215 m)
+    # Folded tactical trouser legs + separate solid volumetric cargo pockets & belt loops
+    ppock_bm = bmesh.new()
     for side in (+1, -1):
         leg_rings: list[list[Vector]] = []
-        steps = 22
-        z_top, z_bot = 0.855, 0.215
+        steps = 24
+        z_top, z_bot = 0.905, 0.205
         for i in range(steps):
             z = z_top - (i / (steps - 1)) * (z_top - z_bot)
-            st = LEG_STATIONS[-1]
-            for a, b in zip(LEG_STATIONS, LEG_STATIONS[1:]):
-                if b[0] <= z <= a[0]:
-                    lt = (a[0] - z) / max(a[0] - b[0], 1e-6)
-                    st = tuple(a[j] * (1.0 - lt) + b[j] * lt for j in range(6))  # type: ignore[assignment]
-                    break
-            ease = 0.020 if z > 0.56 else (0.018 if z > 0.26 else 0.008)
+            if z >= LEG_STATIONS[0][0]:
+                st = (z, *LEG_STATIONS[0][1:])
+            elif z <= LEG_STATIONS[-1][0]:
+                st = (z, *LEG_STATIONS[-1][1:])
+            else:
+                st = (z, *LEG_STATIONS[0][1:])
+                for a, b in zip(LEG_STATIONS, LEG_STATIONS[1:]):
+                    if b[0] <= z <= a[0]:
+                        lt = (a[0] - z) / max(a[0] - b[0], 1e-6)
+                        st = tuple(a[j] * (1.0 - lt) + b[j] * lt for j in range(6))  # type: ignore[assignment]
+                        break
+            ease = 0.020 if z > 0.56 else (0.017 if z > 0.26 else 0.007)
             leg_rings.append(_eval_leg_ring(*st, side, 20, s, extra_offset=ease, cloth_folds=True))
         loft_closed_profile_rings(pbm, leg_rings, flip_winding=(side == 1), u_repeat=1.4, v_repeat=2.4)
 
         # Expandable pleated side thigh cargo pocket + lower calf utility pocket
         add_rounded_pouch_mesh(
-            pbm,
+            ppock_bm,
             Vector((side * 0.194 * s, 0.005 * s, 0.675 * s)),
             (0.036 * s, 0.145 * s, 0.185 * s),
             rot_euler=(0.06, side * 0.04, 0.0),
@@ -2202,7 +2257,7 @@ def create_uniform(
             has_flap=True,
         )
         add_rounded_pouch_mesh(
-            pbm,
+            ppock_bm,
             Vector((side * 0.168 * s, 0.012 * s, 0.355 * s)),
             (0.024 * s, 0.095 * s, 0.115 * s),
             rot_euler=(0.0, side * -0.05, 0.0),
@@ -2212,7 +2267,7 @@ def create_uniform(
         )
         # Rear seat pocket flaps
         add_rounded_pouch_mesh(
-            pbm,
+            ppock_bm,
             Vector((side * 0.088 * s, 0.152 * s, 0.905 * s)),
             (0.118 * s, 0.016 * s, 0.122 * s),
             rot_euler=(-0.10, 0.0, side * -0.22),
@@ -2226,7 +2281,7 @@ def create_uniform(
         th = math.radians(angle_deg) + math.pi * 0.5
         p_mid = _eval_torso_point(0.985, 0.182 * hip_ratio, 0.132, 0.140, 0.002, th, s)
         add_rounded_pouch_mesh(
-            pbm,
+            ppock_bm,
             p_mid,
             (0.017 * s, 0.014 * s, 0.068 * s),
             rot_euler=(0.0, 0.0, th + math.pi * 0.5),
@@ -2244,6 +2299,7 @@ def create_uniform(
         solidify_offset=1.0,
     )
     objs.append(trousers_obj)
+    objs.append(finish_bmesh_object(ppock_bm, "Uniform_Trousers_Pockets", materials["camo"], collection, smooth=True))
     return objs
 
 
@@ -2453,38 +2509,39 @@ def _create_fast_helmet_assembly(
             az = (io / n_lon - 0.5) * 2.0 * math.pi  # 0 front -Y
             a_abs = abs(az)
             # High-cut arch clearing tactical headset earcups around az ≈ ±1.52 rad
-            ear_cut = gauss(a_abs, 1.52, 0.34) * 0.34
-            nape_drop = -0.26 * smoothstep(1.95, 2.75, a_abs)
-            brow_line = 0.25 + ear_cut + nape_drop
+            ear_cut = gauss(a_abs, 1.52, 0.34) * 0.30
+            nape_drop = -0.24 * smoothstep(1.95, 2.75, a_abs)
+            brow_line = 0.265 + ear_cut + nape_drop
             el = brow_line + tv * (math.pi * 0.48 - brow_line)
             ce, se = math.cos(el), math.sin(el)
-            flare = 0.0065 * ((1.0 - tv) ** 3)
+            flare = 0.0055 * ((1.0 - tv) ** 3)
             rx = 0.095 + flare
-            ry = 0.116 + flare
-            rz = 0.128
-            # Slight rear bump & brow ridge bevel
+            ry = 0.115 + flare
+            rz = 0.126
             x = rx * ce * math.sin(az)
-            y = -ry * ce * math.cos(az) + 0.005
-            z = rz * se + 0.008
+            y = -ry * ce * math.cos(az) + 0.004
+            z = rz * se + 0.004
             ring.append(hc + Vector((x * s, y * s, z * s)))
         rings.append(ring)
     loft_closed_profile_rings(hbm, rings, cap_end=True)
+    objs.append(
+        finish_bmesh_object(
+            hbm, "Equip_Helmet", materials["helmet"], collection, smooth=True, solidify_thickness=0.0085 * s, solidify_offset=-1.0
+        )
+    )
 
-    # Molded rear counterweight battery pouch on helmet nape
+    # Molded rear counterweight battery pouch on helmet nape (separate solid volume)
+    cw_bm = bmesh.new()
     add_rounded_pouch_mesh(
-        hbm,
-        hc + Vector((0.0, 0.123 * s, 0.022 * s)),
+        cw_bm,
+        hc + Vector((0.0, 0.121 * s, 0.020 * s)),
         (0.088 * s, 0.028 * s, 0.048 * s),
         rot_euler=(0.18, 0.0, 0.0),
         curvature_x=-1.8,
         corner_power=0.30,
         has_flap=False,
     )
-    objs.append(
-        finish_bmesh_object(
-            hbm, "Equip_Helmet", materials["helmet"], collection, smooth=True, solidify_thickness=0.009 * s, solidify_offset=-1.0
-        )
-    )
+    objs.append(finish_bmesh_object(cw_bm, "Equip_Helmet_Counterweight", materials["nylon"], collection, smooth=True))
 
     # 2. Front NVG mounting shroud + side ARC accessory rails (polymer/metal)
     rbm = bmesh.new()
@@ -2507,22 +2564,22 @@ def _create_fast_helmet_assembly(
         )
     objs.append(finish_bmesh_object(rbm, "Equip_Helmet_Hardware", materials["polymer"], collection, smooth=True))
 
-    # 3. Dual Y-harness chinstrap curving snugly beneath the chin
+    # 3. Dual Y-harness chinstrap curving snugly outside mandible and beneath the chin
     for side, tag in ((+1, "L"), (-1, "R")):
         strap_pts = [
-            tuple(hc + Vector((side * 0.084 * s, -0.024 * s, 0.048 * s))),
-            tuple(hc + Vector((side * 0.072 * s, -0.036 * s, -0.028 * s))),
-            tuple(hc + Vector((side * 0.042 * s, -0.066 * s, -0.096 * s))),
-            tuple(hc + Vector((0.0, -0.078 * s, -0.114 * s))),
+            tuple(hc + Vector((side * 0.086 * s, -0.020 * s, 0.045 * s))),
+            tuple(hc + Vector((side * 0.082 * s, -0.028 * s, -0.032 * s))),
+            tuple(hc + Vector((side * 0.048 * s, -0.068 * s, -0.098 * s))),
+            tuple(hc + Vector((0.0, -0.084 * s, -0.118 * s))),
         ]
         objs.append(make_curve_mesh(f"Equip_Chinstrap_{tag}", strap_pts, 0.0022 * s, collection, materials["webbing"], extrude=0.0065 * s))
 
     # 4. Ballistic goggles (curved panoramic wrap frame + tinted reflective lens + elastic strap)
     on_eyes = cfg.goggles_position == "eyes"
-    gz = 0.019 if on_eyes else 0.078
-    gy_base = -0.097 if on_eyes else -0.112
-    g_tilt = 0.0 if on_eyes else -0.46
-    g_rad_x = 0.082 if on_eyes else 0.102
+    gz = 0.017 if on_eyes else 0.056
+    gy_base = -0.096 if on_eyes else -0.113
+    g_tilt = 0.0 if on_eyes else -0.34
+    g_rad_x = 0.082 if on_eyes else 0.100
 
     def build_goggle_arc(bm_target: bmesh.types.BMesh, half_h: float, depth: float, r_push: float, is_frame: bool) -> None:
         tilt_m = Euler((g_tilt, 0.0, 0.0), "XYZ").to_matrix()
@@ -2639,8 +2696,8 @@ def create_tactical_equipment(
 
     # --- 1. Plate Carrier (front/back multi-curve SAPI chassis + padded shoulder straps + cummerbund + MOLLE) ---
     pc_bm = bmesh.new()
-    _build_curved_sapi_panel(pc_bm, True, 1.115, 1.448, 0.148, 0.098, 0.140, 0.030, 0.65, s)
-    _build_curved_sapi_panel(pc_bm, False, 1.125, 1.456, 0.150, 0.104, 0.142, 0.030, 0.58, s)
+    _build_curved_sapi_panel(pc_bm, True, 1.115, 1.448, 0.148, 0.098, 0.142, 0.030, 0.028, s)
+    _build_curved_sapi_panel(pc_bm, False, 1.125, 1.456, 0.150, 0.104, 0.144, 0.030, 0.024, s)
     # Side MOLLE cummerbund panels bridging front and rear carrier
     for side in (+1, -1):
         add_rounded_pouch_mesh(
@@ -2677,9 +2734,9 @@ def create_tactical_equipment(
             rw = 0.262 if row_i < 4 else 0.188
             add_rounded_pouch_mesh(
                 w_bm,
-                Vector((0.0, sy * (0.175 + 0.008 * math.sin(row_i / 5.0 * math.pi)) * s, rz * s)),
-                (rw * s, 0.009 * s, 0.022 * s),
-                curvature_x=-sy * 0.62,
+                Vector((0.0, sy * (0.189 + 0.009 * math.sin(row_i / 5.0 * math.pi)) * s, rz * s)),
+                (rw * s, 0.009 * s, 0.020 * s),
+                curvature_x=-sy * 1.15,
                 corner_power=0.22,
                 has_flap=False,
             )
@@ -2687,8 +2744,8 @@ def create_tactical_equipment(
 
     # --- 2. Distinct Shooter-Cut Ceramic Ballistic Armor Plates ---
     ap_bm = bmesh.new()
-    _build_curved_sapi_panel(ap_bm, True, 1.132, 1.432, 0.130, 0.082, 0.149, 0.024, 0.62, s)
-    _build_curved_sapi_panel(ap_bm, False, 1.142, 1.440, 0.132, 0.086, 0.151, 0.024, 0.56, s)
+    _build_curved_sapi_panel(ap_bm, True, 1.132, 1.432, 0.130, 0.082, 0.145, 0.029, 0.025, s)
+    _build_curved_sapi_panel(ap_bm, False, 1.142, 1.440, 0.132, 0.086, 0.147, 0.029, 0.022, s)
     groups["torso_gear"].append(finish_bmesh_object(ap_bm, "Equip_Ballistic_Armor_Plates", materials["armor"], collection, smooth=True))
 
     # --- 3. Triple Front Rifle Magazine Pouches + Seated Magazines + Bungee Retention ---
@@ -2698,7 +2755,7 @@ def create_tactical_equipment(
         yaw = -mx * 1.15
         add_rounded_pouch_mesh(
             mp_bm,
-            Vector((mx * s, -0.194 * s, 1.192 * s)),
+            Vector((mx * s, -0.204 * s, 1.192 * s)),
             (0.076 * s, 0.042 * s, 0.138 * s),
             rot_euler=(0.03, 0.0, yaw),
             corner_power=0.30,
@@ -2708,7 +2765,7 @@ def create_tactical_equipment(
         # Polymer rifle mag peeking out top of open shingle pouch
         add_rounded_pouch_mesh(
             mag_bm,
-            Vector((mx * s, -0.195 * s, 1.268 * s)),
+            Vector((mx * s, -0.205 * s, 1.268 * s)),
             (0.062 * s, 0.026 * s, 0.062 * s),
             rot_euler=(0.08, 0.0, yaw),
             corner_power=0.24,
@@ -2720,7 +2777,7 @@ def create_tactical_equipment(
     # Upper chest admin utility pouch
     sp_bm = bmesh.new()
     add_rounded_pouch_mesh(
-        sp_bm, Vector((0.0, -0.192 * s, 1.335 * s)), (0.165 * s, 0.028 * s, 0.082 * s), rot_euler=(-0.08, 0.0, 0.0), corner_power=0.32, has_flap=True
+        sp_bm, Vector((0.0, -0.202 * s, 1.335 * s)), (0.165 * s, 0.028 * s, 0.082 * s), rot_euler=(-0.08, 0.0, 0.0), corner_power=0.32, has_flap=True
     )
     # Side cummerbund utility pouches
     add_rounded_pouch_mesh(
@@ -2836,14 +2893,14 @@ def create_tactical_equipment(
         _build_hand_geometry(gl_bm, frame, side, s, inflate=0.0026 * s)
         groups[f"glove_{key}"].append(finish_bmesh_object(gl_bm, f"Equip_Glove_{tag}", materials["gloves"], collection, smooth=True))
 
-        # Molded polymer dorsal knuckle guard
+        # Molded polymer dorsal knuckle guard seated flush across metacarpal ridge
         kn_bm = bmesh.new()
-        kn_pos = frame["wrist"] + frame["dir"] * (0.086 * s) + frame["u_up"] * (0.019 * s)
+        kn_pos = frame["wrist"] + frame["dir"] * (0.080 * s) + frame["u_up"] * (0.015 * s)
         drop_rad = math.radians(cfg.arm_drop_deg)
         add_rounded_pouch_mesh(
             kn_bm,
             kn_pos,
-            (0.022 * s, 0.084 * s, 0.014 * s),
+            (0.020 * s, 0.078 * s, 0.011 * s),
             rot_euler=(0.0, side * drop_rad, 0.0),
             corner_power=0.45,
             bulge=0.22,
@@ -2965,8 +3022,8 @@ def create_optional_rifle(
         ]
         mag_rings.append(ring)
     loft_closed_profile_rings(poly_bm, mag_rings, cap_start=True, cap_end=True)
-    # Vertical angled foregrip
-    add_rounded_pouch_mesh(poly_bm, Vector((0.0, -0.355, 0.042)), (0.029, 0.034, 0.078), rot_euler=(0.24, 0.0, 0.0), corner_power=0.45, has_flap=False)
+    # Vertical angled foregrip positioned at ergonomic mid-handguard reach
+    add_rounded_pouch_mesh(poly_bm, Vector((0.0, -0.245, 0.042)), (0.029, 0.034, 0.078), rot_euler=(0.24, 0.0, 0.0), corner_power=0.45, has_flap=False)
     # Telescoping stock body + rubber buttpad
     add_rounded_pouch_mesh(poly_bm, Vector((0.0, 0.225, 0.072)), (0.038, 0.165, 0.118), rot_euler=(0.0, 0.0, 0.0), corner_power=0.28, taper_top=0.82, has_flap=False)
     add_rounded_pouch_mesh(rub_bm, Vector((0.0, 0.308, 0.070)), (0.040, 0.018, 0.122), corner_power=0.30, has_flap=False)
@@ -3460,274 +3517,423 @@ def _build_action(
     return action
 
 
+def _aim_pose_bone_world(
+    armature: bpy.types.Object,
+    bone_name: str,
+    head_world: Vector,
+    target_dir: Vector,
+    z_hint: Vector,
+) -> tuple[float, float, float]:
+    """Rotate a single pose bone so its local +Y points along target_dir and +Z aligns near z_hint."""
+    pb = armature.pose.bones[bone_name]
+    y_ax = target_dir.normalized()
+    proj = z_hint - y_ax * z_hint.dot(y_ax)
+    if proj.length < 1e-5:
+        proj = Vector((0.0, 0.0, 1.0)) - y_ax * y_ax.z
+    z_ax = proj.normalized()
+    x_ax = y_ax.cross(z_ax).normalized()
+    z_ax = x_ax.cross(y_ax).normalized()
+    rot3 = Matrix((x_ax, y_ax, z_ax)).transposed()
+    world_m = Matrix.Translation(head_world) @ rot3.to_4x4()
+    pose_m = armature.matrix_world.inverted() @ world_m
+    local_m = armature.convert_space(pose_bone=pb, matrix=pose_m, from_space="POSE", to_space="LOCAL")
+    eul = local_m.to_euler("XYZ")
+    pb.rotation_euler = eul
+    bpy.context.view_layer.update()
+    return (math.degrees(eul.x), math.degrees(eul.y), math.degrees(eul.z))
+
+
+def _solve_two_bone_analytical(
+    armature: bpy.types.Object,
+    upper_name: str,
+    fore_name: str,
+    wrist_target: Vector,
+    elbow_pole: Vector,
+    z_hint: Vector,
+) -> dict[str, tuple[float, float, float]]:
+    """Singularity-free analytical Law-of-Cosines 2-bone IK solver written cleanly into FK pose bones."""
+    pb_u = armature.pose.bones[upper_name]
+    pb_f = armature.pose.bones[fore_name]
+    shoulder = armature.matrix_world @ pb_u.head
+    l1 = pb_u.bone.length
+    l2 = pb_f.bone.length
+
+    to_t = wrist_target - shoulder
+    raw_d = to_t.length
+    d = max(abs(l1 - l2) + 0.01, min(l1 + l2 - 0.008, raw_d))
+    dir_t = to_t.normalized() if raw_d > 1e-6 else Vector((0.0, -1.0, 0.0))
+
+    pole_vec = elbow_pole - shoulder
+    bend = pole_vec - dir_t * pole_vec.dot(dir_t)
+    if bend.length < 1e-5:
+        bend = Vector((0.0, 0.0, -1.0)) - dir_t * (-dir_t.z)
+    bend.normalize()
+
+    a = (l1 * l1 + d * d - l2 * l2) / (2.0 * d)
+    h = math.sqrt(max(0.0, l1 * l1 - a * a))
+    elbow = shoulder + dir_t * a + bend * h
+    clamped_wrist = shoulder + dir_t * d
+
+    rot_u = _aim_pose_bone_world(armature, upper_name, shoulder, elbow - shoulder, z_hint)
+    elbow_eval = armature.matrix_world @ pb_f.head
+    rot_f = _aim_pose_bone_world(armature, fore_name, elbow_eval, clamped_wrist - elbow_eval, z_hint)
+    return {upper_name: rot_u, fore_name: rot_f}
+
+
+def _bake_two_hand_rifle_pose(
+    armature: bpy.types.Object,
+    base_rots: dict[str, tuple[float, float, float]],
+    base_locs: dict[str, tuple[float, float, float]] | None,
+    rifle_grip_world: Vector,
+    rifle_euler_rad: tuple[float, float, float],
+    scale: float,
+    left_hand_override: Vector | None = None,
+) -> dict[str, tuple[float, float, float]]:
+    """Solve exact analytical 2-bone arm poses onto the rifle pistol grip & foregrip and bake to FK degrees."""
+    rots = dict(base_rots)
+    rots.update(_finger_grip_pose("r", 1.0))
+    rots.update(_finger_grip_pose("l", 0.92 if left_hand_override is None else 0.72))
+
+    _reset_pose(armature)
+    for bname, degs in rots.items():
+        pb = armature.pose.bones.get(bname)
+        if pb is not None:
+            pb.rotation_euler = tuple(math.radians(a) for a in degs)
+    if base_locs:
+        for bname, xyz in base_locs.items():
+            pb = armature.pose.bones.get(bname)
+            if pb is not None:
+                pb.location = xyz
+    bpy.context.view_layer.update()
+
+    r_mat = Euler(rifle_euler_rad, "XYZ").to_matrix()
+    # Exact inverse offset of socket_weapon_primary (+0.068 forward, -0.022 dorsal inside hand_r rest frame)
+    wrist_r_target = rifle_grip_world + r_mat @ Vector((-0.022 * scale, 0.068 * scale, 0.003 * scale))
+    foregrip_world = rifle_grip_world + r_mat @ Vector((0.0, -0.245 * scale, 0.036 * scale))
+    wrist_l_target = (
+        left_hand_override
+        if left_hand_override is not None
+        else rifle_grip_world + r_mat @ Vector((0.032 * scale, -0.195 * scale, 0.008 * scale))
+    )
+    pole_r = rifle_grip_world + r_mat @ Vector((-0.34 * scale, 0.24 * scale, -0.58 * scale))
+    pole_l = rifle_grip_world + r_mat @ Vector((0.28 * scale, 0.06 * scale, -0.62 * scale))
+
+    rots.update(
+        _solve_two_bone_analytical(
+            armature, "upperarm_r", "forearm_r", wrist_r_target, pole_r, r_mat @ Vector((-0.7, 0.0, 0.7))
+        )
+    )
+    rots.update(
+        _solve_two_bone_analytical(
+            armature, "upperarm_l", "forearm_l", wrist_l_target, pole_l, r_mat @ Vector((0.7, 0.0, -0.7))
+        )
+    )
+
+    r_fwd = r_mat @ Vector((0.0, -1.0, 0.0))
+    pb_hr = armature.pose.bones["hand_r"]
+    rots["hand_r"] = _aim_pose_bone_world(
+        armature, "hand_r", armature.matrix_world @ pb_hr.head, r_fwd, r_mat @ Vector((-1.0, 0.0, 0.14))
+    )
+    pb_hl = armature.pose.bones["hand_l"]
+    hl_head = armature.matrix_world @ pb_hl.head
+    l_fwd = (foregrip_world - hl_head) if left_hand_override is None else r_fwd
+    rots["hand_l"] = _aim_pose_bone_world(
+        armature,
+        "hand_l",
+        hl_head,
+        l_fwd if l_fwd.length > 1e-4 else r_fwd,
+        r_mat @ Vector((0.76, 0.0, -0.65)),
+    )
+
+    _reset_pose(armature)
+    bpy.context.view_layer.update()
+    return rots
+
+
 def create_animations(armature: bpy.types.Object, cfg: SoldierConfig) -> list[bpy.types.Action]:
-    """Generate all 9 armature animation clips (locomotion + tactical stances + procedural combat)."""
+    """Generate all 9 armature animation clips with IK-baked two-handed tactical rifle grips."""
     bpy.context.scene.render.fps = cfg.fps
     s = cfg.height / 1.80
     actions: list[bpy.types.Action] = []
 
-    # Bone-space convention enforced by align_roll() in create_armature():
-    #   Spine/pelvis: +X left, +Y up, +Z forward  (+rx leans forward, +ry twists left)
-    #   Thigh/calf:   +X right, +Y down, +Z fwd   (+rx swings forward, -rx bends knee back)
-    #   Foot/toe:     +X right, +Y fwd, +Z up     (+rx dorsiflexes toes up, -rx points down)
-    #   Left arm:     -rx lowers toward hip, -rz swings/bends forward toward chest
-    #   Right arm:    -rx lowers toward hip, +rz swings/bends forward toward chest
+    stand_rifle = Vector((-0.118 * s, -0.375 * s, 1.325 * s))
+    sprint_euler = (math.radians(16.0), 0.0, math.radians(35.5))
 
-    # 1. Idle (looping subtle tactical breathing & weight shift)
-    idle_a = {
-        "pelvis": (0.0, -3.0, 0.0),
-        "spine": (1.5, 1.5, 0.0),
-        "spine_01": (1.0, 1.5, 0.0),
-        "spine_02": (1.0, 0.0, 0.0),
-        "head": (-1.5, 2.0, 0.0),
-        "upperarm_l": (-34.0, 0.0, -10.0),
-        "forearm_l": (0.0, 0.0, -18.0),
-        "upperarm_r": (-34.0, 0.0, 10.0),
-        "forearm_r": (0.0, 0.0, 18.0),
-        "thigh_l": (4.0, 0.0, 2.0),
-        "calf_l": (-8.0, 0.0, 0.0),
-        "foot_l": (4.0, 0.0, 0.0),
-        "thigh_r": (-2.0, 0.0, -2.0),
-        "calf_r": (-4.0, 0.0, 0.0),
-        "foot_r": (6.0, 0.0, 0.0),
+    # 1. Idle (looping PUBG-style shouldered two-handed combat ready stance with breathing)
+    idle_base = {
+        "pelvis": (3.0, -20.0, 0.0),
+        "spine": (4.0, -3.0, 0.0),
+        "spine_01": (3.5, 3.0, 0.0),
+        "spine_02": (3.0, 4.0, 0.0),
+        "neck": (-4.0, 8.0, 0.0),
+        "head": (-5.0, 8.0, 0.0),
+        "clavicle_l": (2.0, 12.0, 0.0),
+        "clavicle_r": (2.0, -6.0, 0.0),
+        "thigh_l": (12.0, 0.0, 5.0),
+        "calf_l": (-18.0, 0.0, 0.0),
+        "foot_l": (6.0, 0.0, 0.0),
+        "thigh_r": (-10.0, 0.0, -5.0),
+        "calf_r": (-14.0, 0.0, 0.0),
+        "foot_r": (18.0, -6.0, 0.0),
     }
-    idle_b = dict(idle_a)
-    idle_b.update({
-        "spine_01": (-1.0, -1.0, 0.0),
-        "spine_02": (-1.8, -1.0, 0.0),
-        "head": (0.6, -2.5, 0.0),
-        "clavicle_l": (1.8, 0.0, 0.0),
-        "clavicle_r": (1.8, 0.0, 0.0),
-        "upperarm_l": (-32.0, 0.0, -12.0),
-        "upperarm_r": (-32.0, 0.0, 12.0),
-    })
+    idle_loc_a = {"pelvis": (0.0, -0.028 * s, 0.0)}
+    idle_loc_b = {"pelvis": (0.004 * s, -0.019 * s, 0.0)}
+    idle_b_base = dict(idle_base)
+    idle_b_base.update({"spine_02": (1.4, 4.0, 0.0), "head": (-3.6, 7.0, 0.0)})
+    idle_a = _bake_two_hand_rifle_pose(armature, idle_base, idle_loc_a, stand_rifle, (0.0, 0.0, 0.0), s)
+    idle_b = _bake_two_hand_rifle_pose(
+        armature, idle_b_base, idle_loc_b, stand_rifle + Vector((0.0, 0.0, 0.009 * s)), (0.0, 0.0, 0.0), s
+    )
     actions.append(
         _build_action(
             armature,
             "Idle",
             91,
-            [
-                (1, idle_a, {"pelvis": (0.0, -0.008 * s, 0.0)}),
-                (46, idle_b, {"pelvis": (0.006 * s, 0.002 * s, 0.0)}),
-                (91, idle_a, {"pelvis": (0.0, -0.008 * s, 0.0)}),
-            ],
+            [(1, idle_a, idle_loc_a), (46, idle_b, idle_loc_b), (91, idle_a, idle_loc_a)],
             loop=True,
         )
     )
 
-    # 2. Walk (looping 8-phase gait with opposing spine counter-twist & foot roll)
-    def walk_frame(phase: float, stride: float, arm_sw: float, lean: float, bob: float, knee_lift: float, elbow_base: float):
+    # 2. Walk (looping 8-phase combat gait keeping rifle aimed smoothly forward in both hands)
+    def locomotion_frame(
+        phase: float,
+        stride: float,
+        lean: float,
+        bob: float,
+        knee_lift: float,
+        pelvis_bias_yaw: float,
+        rifle_base: Vector,
+        rifle_rot: tuple[float, float, float],
+        sway_x: float,
+    ):
         st = math.sin(phase)
         ct = math.cos(phase)
         l_swing = max(0.0, ct)
         r_swing = max(0.0, -ct)
-        rots = {
-            "pelvis": (lean * 0.25, st * 7.5, st * 2.8),
-            "spine": (lean * 0.35, -st * 4.0, -st * 1.6),
-            "spine_01": (lean * 0.25, -st * 4.5, -st * 1.2),
-            "spine_02": (lean * 0.15, -st * 3.5, 0.0),
-            "neck": (-lean * 0.45, st * 2.5, 0.0),
-            "head": (-lean * 0.45, st * 3.0, 0.0),
-            "thigh_l": (st * stride, 0.0, 1.5),
-            "calf_l": (-(8.0 + l_swing * knee_lift), 0.0, 0.0),
+        drop_y = -abs(math.cos(phase - 0.55)) * bob * s
+        shift_x = st * 0.014 * s
+        base = {
+            "pelvis": (lean * 0.3, pelvis_bias_yaw + st * 5.0, st * 2.0),
+            "spine": (lean * 0.35, -st * 2.5, -st * 1.2),
+            "spine_01": (lean * 0.25, -st * 2.5, -st * 0.8),
+            "spine_02": (lean * 0.15, 0.0, 0.0),
+            "neck": (-lean * 0.45, -pelvis_bias_yaw * 0.45, 0.0),
+            "head": (-lean * 0.45, -pelvis_bias_yaw * 0.5, 0.0),
+            "clavicle_l": (2.0, 12.0, 0.0),
+            "clavicle_r": (2.0, -6.0, 0.0),
+            "thigh_l": (st * stride, 0.0, 2.5),
+            "calf_l": (-(10.0 + l_swing * knee_lift), 0.0, 0.0),
             "foot_l": (-st * 12.0 + l_swing * 12.0, 0.0, 0.0),
             "toe_l": (max(0.0, -st) * 18.0, 0.0, 0.0),
-            "thigh_r": (-st * stride, 0.0, -1.5),
-            "calf_r": (-(8.0 + r_swing * knee_lift), 0.0, 0.0),
+            "thigh_r": (-st * stride, 0.0, -2.5),
+            "calf_r": (-(10.0 + r_swing * knee_lift), 0.0, 0.0),
             "foot_r": (st * 12.0 + r_swing * 12.0, 0.0, 0.0),
             "toe_r": (max(0.0, st) * 18.0, 0.0, 0.0),
-            "upperarm_l": (-34.0, 0.0, st * arm_sw - 8.0),
-            "forearm_l": (0.0, 0.0, -(elbow_base + max(0.0, -st) * 24.0)),
-            "upperarm_r": (-34.0, 0.0, st * arm_sw + 8.0),
-            "forearm_r": (0.0, 0.0, elbow_base + max(0.0, st) * 24.0),
         }
-        locs = {"pelvis": (st * 0.015 * s, -abs(math.cos(phase - 0.55)) * bob * s, 0.0)}
+        locs = {"pelvis": (shift_x, drop_y - 0.025 * s, 0.0)}
+        r_pos = rifle_base + Vector((st * sway_x * s, 0.0, drop_y * 0.72))
+        rots = _bake_two_hand_rifle_pose(armature, base, locs, r_pos, rifle_rot, s)
         return rots, locs
 
     walk_keys = []
     for idx in range(9):
         fr = 1 + idx * 4
-        r, l = walk_frame(idx * math.pi * 0.25, stride=28.0, arm_sw=24.0, lean=6.0, bob=0.028, knee_lift=46.0, elbow_base=22.0)
+        r, l = locomotion_frame(
+            idx * math.pi * 0.25,
+            stride=28.0,
+            lean=6.0,
+            bob=0.026,
+            knee_lift=44.0,
+            pelvis_bias_yaw=-16.0,
+            rifle_base=stand_rifle + Vector((0.0, -0.015 * s, -0.012 * s)),
+            rifle_rot=(0.0, 0.0, 0.0),
+            sway_x=0.012,
+        )
         walk_keys.append((fr, r, l))
     actions.append(_build_action(armature, "Walk", 33, walk_keys, loop=True))
 
-    # 3. Run (looping aggressive forward-leaning tactical sprint)
+    # 3. Run (looping tactical sprint carrying rifle angled across chest at low-ready in both hands)
+    sprint_rifle = Vector((-0.145 * s, -0.345 * s, 1.245 * s))
     run_keys = []
     for idx in range(9):
         fr = round(1 + idx * 2.5)
-        r, l = walk_frame(idx * math.pi * 0.25, stride=52.0, arm_sw=48.0, lean=16.0, bob=0.052, knee_lift=84.0, elbow_base=72.0)
+        r, l = locomotion_frame(
+            idx * math.pi * 0.25,
+            stride=50.0,
+            lean=15.0,
+            bob=0.048,
+            knee_lift=82.0,
+            pelvis_bias_yaw=-10.0,
+            rifle_base=sprint_rifle,
+            rifle_rot=sprint_euler,
+            sway_x=0.026,
+        )
         run_keys.append((fr, r, l))
     actions.append(_build_action(armature, "Run", 21, run_keys, loop=True))
 
-    # 4. Crouch (looping grounded tactical crouch with subtle breathing)
-    crouch_a = {
-        "pelvis": (14.0, -10.0, 0.0),
-        "spine": (10.0, 4.0, 0.0),
-        "spine_01": (8.0, 5.0, 0.0),
-        "spine_02": (6.0, 4.0, 0.0),
-        "neck": (-16.0, 0.0, 0.0),
-        "head": (-16.0, 4.0, 0.0),
+    # 4. Crouch (looping grounded tactical crouch with two-handed aimed rifle)
+    crouch_rifle = Vector((-0.118 * s, -0.445 * s, 0.965 * s))
+    crouch_base = {
+        "pelvis": (14.0, -18.0, 0.0),
+        "spine": (8.0, -2.0, 0.0),
+        "spine_01": (6.0, 3.0, 0.0),
+        "spine_02": (5.0, 4.0, 0.0),
+        "neck": (-14.0, 7.0, 0.0),
+        "head": (-14.0, 7.0, 0.0),
+        "clavicle_l": (2.0, 14.0, 0.0),
+        "clavicle_r": (2.0, -6.0, 0.0),
         "thigh_l": (78.0, 0.0, 6.0),
         "calf_l": (-96.0, 0.0, 0.0),
         "foot_l": (18.0, 0.0, 0.0),
         "thigh_r": (34.0, 0.0, -6.0),
         "calf_r": (-118.0, 0.0, 0.0),
         "foot_r": (-28.0, 0.0, 0.0),
-        "upperarm_l": (-22.0, 0.0, -42.0),
-        "forearm_l": (0.0, 0.0, -58.0),
-        "upperarm_r": (-22.0, 0.0, 42.0),
-        "forearm_r": (0.0, 0.0, 62.0),
     }
-    crouch_b = dict(crouch_a)
-    crouch_b.update({"spine_02": (3.8, 4.0, 0.0), "head": (-14.0, 2.0, 0.0)})
     c_loc = {"pelvis": (0.0, -0.35 * s, 0.03 * s)}
-    actions.append(_build_action(armature, "Crouch", 61, [(1, crouch_a, c_loc), (31, crouch_b, c_loc), (61, crouch_a, c_loc)], loop=True))
+    crouch_a = _bake_two_hand_rifle_pose(armature, crouch_base, c_loc, crouch_rifle, (0.0, 0.0, 0.0), s)
+    crouch_b_base = dict(crouch_base)
+    crouch_b_base.update({"spine_02": (3.2, 4.0, 0.0)})
+    crouch_b = _bake_two_hand_rifle_pose(
+        armature, crouch_b_base, c_loc, crouch_rifle + Vector((0.0, 0.0, 0.008 * s)), (0.0, 0.0, 0.0), s
+    )
+    actions.append(
+        _build_action(
+            armature, "Crouch", 61, [(1, crouch_a, c_loc), (31, crouch_b, c_loc), (61, crouch_a, c_loc)], loop=True
+        )
+    )
 
-    # 5. Prone (looping flat horizontal face-down tactical firing stance)
-    prone_a = {
-        "pelvis": (86.0, 0.0, 0.0),
+    # 5. Prone (looping flat horizontal face-down tactical firing stance holding rifle forward)
+    prone_rifle = Vector((-0.095 * s, -0.785 * s, 0.365 * s))
+    prone_base = {
+        "pelvis": (84.0, 0.0, 0.0),
         "spine": (-14.0, 0.0, 0.0),
         "spine_01": (-16.0, 0.0, 0.0),
-        "spine_02": (-14.0, 0.0, 0.0),
-        "neck": (-20.0, 0.0, 0.0),
-        "head": (-18.0, 0.0, 0.0),
+        "spine_02": (-14.0, -8.0, 0.0),
+        "neck": (-20.0, 4.0, 0.0),
+        "head": (-18.0, 4.0, 0.0),
         "thigh_l": (-4.0, 0.0, 12.0),
         "calf_l": (-8.0, 0.0, 0.0),
         "foot_l": (-48.0, 16.0, 0.0),
         "thigh_r": (-4.0, 0.0, -12.0),
         "calf_r": (-8.0, 0.0, 0.0),
         "foot_r": (-48.0, -16.0, 0.0),
-        "upperarm_l": (12.0, 14.0, -72.0),
-        "forearm_l": (0.0, 0.0, -76.0),
-        "upperarm_r": (12.0, -14.0, 72.0),
-        "forearm_r": (0.0, 0.0, 82.0),
     }
-    prone_b = dict(prone_a)
-    prone_b.update({"spine_02": (-16.2, 0.0, 0.0)})
-    p_loc = {"pelvis": (0.0, -0.77 * s, 0.0)}
-    actions.append(_build_action(armature, "Prone", 61, [(1, prone_a, p_loc), (31, prone_b, p_loc), (61, prone_a, p_loc)], loop=True))
+    p_loc = {"pelvis": (0.0, -0.76 * s, 0.0)}
+    prone_a = _bake_two_hand_rifle_pose(armature, prone_base, p_loc, prone_rifle, (0.0, 0.0, 0.0), s)
+    prone_b_base = dict(prone_base)
+    prone_b_base.update({"spine_02": (-16.0, -8.0, 0.0)})
+    prone_b = _bake_two_hand_rifle_pose(
+        armature, prone_b_base, p_loc, prone_rifle + Vector((0.0, 0.0, 0.008 * s)), (0.0, 0.0, 0.0), s
+    )
+    actions.append(
+        _build_action(
+            armature, "Prone", 61, [(1, prone_a, p_loc), (31, prone_b, p_loc), (61, prone_a, p_loc)], loop=True
+        )
+    )
 
-    # 6. Jump (one-shot anticipation -> launch -> airborne tuck -> landing -> recovery)
-    jump_dip = {
-        "pelvis": (10.0, 0.0, 0.0), "spine": (12.0, 0.0, 0.0),
-        "thigh_l": (46.0, 0.0, 3.0), "calf_l": (-78.0, 0.0, 0.0), "foot_l": (32.0, 0.0, 0.0),
-        "thigh_r": (46.0, 0.0, -3.0), "calf_r": (-78.0, 0.0, 0.0), "foot_r": (32.0, 0.0, 0.0),
-        "upperarm_l": (-26.0, 0.0, 26.0), "forearm_l": (0.0, 0.0, -34.0),
-        "upperarm_r": (-26.0, 0.0, -26.0), "forearm_r": (0.0, 0.0, 34.0),
+    # 6. Jump (one-shot dip -> airborne tuck -> landing keeping two-handed rifle hold)
+    dip_loc = {"pelvis": (0.0, -0.18 * s, 0.0)}
+    air_loc = {"pelvis": (0.0, 0.30 * s, 0.0)}
+    dip_base = {
+        **idle_base,
+        "pelvis": (10.0, -16.0, 0.0),
+        "spine": (10.0, 0.0, 0.0),
+        "thigh_l": (46.0, 0.0, 4.0),
+        "calf_l": (-78.0, 0.0, 0.0),
+        "foot_l": (32.0, 0.0, 0.0),
+        "thigh_r": (46.0, 0.0, -4.0),
+        "calf_r": (-78.0, 0.0, 0.0),
+        "foot_r": (32.0, 0.0, 0.0),
     }
-    jump_air = {
-        "pelvis": (-4.0, 0.0, 0.0), "spine": (6.0, 0.0, 0.0),
-        "thigh_l": (52.0, 0.0, 4.0), "calf_l": (-88.0, 0.0, 0.0), "foot_l": (-24.0, 0.0, 0.0),
-        "thigh_r": (28.0, 0.0, -4.0), "calf_r": (-64.0, 0.0, 0.0), "foot_r": (-28.0, 0.0, 0.0),
-        "upperarm_l": (16.0, 0.0, -38.0), "forearm_l": (0.0, 0.0, -56.0),
-        "upperarm_r": (14.0, 0.0, 34.0), "forearm_r": (0.0, 0.0, 60.0),
+    air_base = {
+        **idle_base,
+        "pelvis": (-4.0, -16.0, 0.0),
+        "spine": (6.0, 0.0, 0.0),
+        "thigh_l": (52.0, 0.0, 5.0),
+        "calf_l": (-88.0, 0.0, 0.0),
+        "foot_l": (-24.0, 0.0, 0.0),
+        "thigh_r": (28.0, 0.0, -5.0),
+        "calf_r": (-64.0, 0.0, 0.0),
+        "foot_r": (-28.0, 0.0, 0.0),
     }
+    jump_dip = _bake_two_hand_rifle_pose(
+        armature, dip_base, dip_loc, stand_rifle + Vector((0.0, -0.04 * s, -0.17 * s)), (0.0, 0.0, 0.0), s
+    )
+    jump_air = _bake_two_hand_rifle_pose(
+        armature, air_base, air_loc, stand_rifle + Vector((0.0, -0.02 * s, 0.31 * s)), (0.0, 0.0, 0.0), s
+    )
     actions.append(
         _build_action(
             armature,
             "Jump",
             31,
             [
-                (1, idle_a, {"pelvis": (0.0, 0.0, 0.0)}),
-                (6, jump_dip, {"pelvis": (0.0, -0.18 * s, 0.0)}),
-                (16, jump_air, {"pelvis": (0.0, 0.34 * s, 0.0)}),
-                (25, jump_dip, {"pelvis": (0.0, -0.20 * s, 0.0)}),
-                (31, idle_a, {"pelvis": (0.0, 0.0, 0.0)}),
+                (1, idle_a, idle_loc_a),
+                (6, jump_dip, dip_loc),
+                (16, jump_air, air_loc),
+                (25, jump_dip, dip_loc),
+                (31, idle_a, idle_loc_a),
             ],
             loop=False,
         )
     )
 
-    # 7. Rifle_Aim (procedural combat ADS stance with curled grip fingers)
-    aim_base = {
+    # 7. Rifle_Aim (tight shouldered ADS stance with slight cheek weld)
+    aim_rifle = Vector((-0.105 * s, -0.382 * s, 1.375 * s))
+    aim_loc = {"pelvis": (0.0, -0.042 * s, 0.0)}
+    aim_skeleton = {
+        **idle_base,
         "pelvis": (4.0, -24.0, 0.0),
-        "spine": (5.0, -4.0, 0.0),
-        "spine_01": (5.0, 4.0, 0.0),
-        "spine_02": (4.0, 6.0, 0.0),
-        "neck": (-5.0, 10.0, 4.0),
-        "head": (-6.0, 8.0, 6.0),
+        "neck": (-4.0, 10.0, 5.0),
+        "head": (-5.0, 10.0, 7.0),
+        "clavicle_l": (4.0, 16.0, 0.0),
         "clavicle_r": (4.0, -8.0, 0.0),
-        "upperarm_r": (18.0, -18.0, 62.0),
-        "forearm_r": (0.0, -14.0, 82.0),
-        "hand_r": (0.0, -10.0, 0.0),
-        "clavicle_l": (2.0, 14.0, 0.0),
-        "upperarm_l": (20.0, 26.0, -68.0),
-        "forearm_l": (0.0, 34.0, -56.0),
-        "hand_l": (-18.0, 28.0, 10.0),
-        "thigh_l": (16.0, 0.0, 6.0),
-        "calf_l": (-24.0, 0.0, 0.0),
-        "foot_l": (8.0, 0.0, 0.0),
-        "thigh_r": (-12.0, 0.0, -6.0),
-        "calf_r": (-16.0, 0.0, 0.0),
-        "foot_r": (22.0, -8.0, 0.0),
-        **_finger_grip_pose("r", 1.0),
-        **_finger_grip_pose("l", 0.85),
     }
-    aim_breath = dict(aim_base)
-    aim_breath.update({"spine_02": (2.9, 6.0, 0.0), "upperarm_l": (21.5, 26.0, -68.0)})
-    aim_loc = {"pelvis": (0.0, -0.045 * s, 0.0)}
-    actions.append(_build_action(armature, "Rifle_Aim", 49, [(1, aim_base, aim_loc), (25, aim_breath, aim_loc), (49, aim_base, aim_loc)], loop=True))
+    aim_a = _bake_two_hand_rifle_pose(armature, aim_skeleton, aim_loc, aim_rifle, (0.0, 0.0, 0.0), s)
+    aim_b = _bake_two_hand_rifle_pose(
+        armature, aim_skeleton, aim_loc, aim_rifle + Vector((0.0, 0.0, 0.005 * s)), (0.0, 0.0, 0.0), s
+    )
+    actions.append(
+        _build_action(armature, "Rifle_Aim", 49, [(1, aim_a, aim_loc), (25, aim_b, aim_loc), (49, aim_a, aim_loc)], loop=True)
+    )
 
-    # 8. Rifle_Fire (procedural recoil kick & damped recovery returning seamlessly to Rifle_Aim)
-    fire_kick = dict(aim_base)
-    fire_kick.update({
-        "spine_01": (1.5, 6.0, 0.0),
-        "spine_02": (-3.5, 9.0, 0.0),
-        "head": (-2.5, 6.5, 6.0),
-        "upperarm_r": (28.0, -16.0, 58.0),
-        "forearm_r": (0.0, -14.0, 88.0),
-        "upperarm_l": (31.0, 26.0, -64.0),
-        "forearm_l": (0.0, 34.0, -60.0),
-    })
-    fire_settle = dict(aim_base)
-    fire_settle.update({"spine_02": (5.2, 5.5, 0.0), "upperarm_l": (18.5, 26.0, -68.0)})
+    # 8. Rifle_Fire (rearward shoulder recoil kick & recovery)
+    kick_skel = dict(aim_skeleton)
+    kick_skel.update({"spine_02": (-2.5, 6.0, 0.0), "head": (-2.0, 9.0, 6.0)})
+    kick_loc = {"pelvis": (0.0, -0.045 * s, -0.014 * s)}
+    fire_kick = _bake_two_hand_rifle_pose(
+        armature, kick_skel, kick_loc, aim_rifle + Vector((0.0, 0.042 * s, 0.022 * s)), (math.radians(-6.5), 0.0, 0.0), s
+    )
     actions.append(
         _build_action(
             armature,
             "Rifle_Fire",
             13,
-            [
-                (1, aim_base, aim_loc),
-                (3, fire_kick, {"pelvis": (0.0, -0.048 * s, -0.016 * s)}),
-                (8, fire_settle, aim_loc),
-                (13, aim_base, aim_loc),
-            ],
+            [(1, aim_a, aim_loc), (3, fire_kick, kick_loc), (13, aim_a, aim_loc)],
             loop=False,
         )
     )
 
-    # 9. Reload (procedural placeholder tactical mag swap sequence — replace with mocap for final polish)
-    rel_cant = dict(aim_base)
-    rel_cant.update({
-        "head": (8.0, 12.0, 4.0),
-        "upperarm_r": (14.0, -24.0, 56.0),
-        "forearm_r": (0.0, -24.0, 92.0),
-        "upperarm_l": (8.0, 22.0, -54.0),
-        "forearm_l": (0.0, 18.0, -82.0),
-    })
-    rel_pouch = dict(rel_cant)
-    rel_pouch.update({
-        "spine_02": (8.0, 2.0, 0.0),
-        "upperarm_l": (-22.0, 12.0, -34.0),
-        "forearm_l": (0.0, 12.0, -104.0),
-    })
-    rel_insert = dict(rel_cant)
-    rel_insert.update({
-        "upperarm_l": (12.0, 26.0, -60.0),
-        "forearm_l": (0.0, 22.0, -88.0),
-    })
+    # 9. Reload (right hand holds rifle canted while left hand fetches magazine from chest pouch)
+    rel_rifle = Vector((-0.085 * s, -0.355 * s, 1.335 * s))
+    rel_rot = (math.radians(-12.0), math.radians(-28.0), math.radians(18.0))
+    rel_skel = dict(aim_skeleton)
+    rel_skel.update({"head": (8.0, 12.0, 4.0)})
+    magwell = rel_rifle + Euler(rel_rot, "XYZ").to_matrix() @ Vector((0.02 * s, -0.135 * s, -0.08 * s))
+    pouch_tgt = Vector((0.04 * s, -0.255 * s, 1.155 * s))
+    rel_cant = _bake_two_hand_rifle_pose(armature, rel_skel, aim_loc, rel_rifle, rel_rot, s, left_hand_override=magwell)
+    rel_pouch = _bake_two_hand_rifle_pose(armature, rel_skel, aim_loc, rel_rifle, rel_rot, s, left_hand_override=pouch_tgt)
     actions.append(
         _build_action(
             armature,
             "Reload",
             73,
             [
-                (1, aim_base, aim_loc),
+                (1, aim_a, aim_loc),
                 (14, rel_cant, aim_loc),
                 (30, rel_pouch, aim_loc),
-                (48, rel_insert, aim_loc),
-                (56, rel_cant, aim_loc),
-                (73, aim_base, aim_loc),
+                (48, rel_cant, aim_loc),
+                (73, aim_a, aim_loc),
             ],
             loop=False,
         )
@@ -3823,7 +4029,8 @@ def setup_preview_scene(
     # World background
     world = bpy.data.worlds.new("Studio_World")
     scene.world = world
-    world.use_nodes = True
+    if bpy.app.version < (5, 0, 0):
+        world.use_nodes = True
     bg = world.node_tree.nodes.get("Background")
     if bg is not None:
         bg.inputs["Color"].default_value = (0.14, 0.16, 0.19, 1.0)
@@ -3833,7 +4040,8 @@ def setup_preview_scene(
     fbm = bmesh.new()
     bmesh.ops.create_grid(fbm, x_segments=4, y_segments=4, size=4.5 * s)
     floor_mat = bpy.data.materials.new("Mat_Studio_Floor")
-    floor_mat.use_nodes = True
+    if bpy.app.version < (5, 0, 0):
+        floor_mat.use_nodes = True
     bsdf = floor_mat.node_tree.nodes.get("Principled BSDF")
     if bsdf is not None:
         bsdf.inputs["Base Color"].default_value = (0.16, 0.17, 0.19, 1.0)
@@ -3861,7 +4069,7 @@ def setup_preview_scene(
         "side": (Vector((-3.15 * s, 0.0, 0.98 * s)), Vector((0.0, 0.0, 0.92 * s)), 55.0),
         "back": (Vector((0.0, 3.15 * s, 0.98 * s)), Vector((0.0, 0.0, 0.92 * s)), 55.0),
         "three_quarter": (Vector((-2.25 * s, -2.35 * s, 1.08 * s)), Vector((0.0, 0.0, 0.94 * s)), 55.0),
-        "face_closeup": (Vector((-0.18 * s, -0.78 * s, 1.69 * s)), Vector((0.0, -0.02 * s, 1.68 * s)), 95.0),
+        "face_closeup": (Vector((-0.14 * s, -0.74 * s, 1.675 * s)), Vector((0.0, -0.02 * s, 1.675 * s)), 95.0),
     }
     cameras: dict[str, bpy.types.Object] = {}
     for cname, (pos, tgt, lens) in cam_specs.items():
@@ -3902,13 +4110,21 @@ def setup_preview_scene(
     return cameras
 
 
-def render_preview_images(cfg: SoldierConfig, cameras: dict[str, bpy.types.Object]) -> list[Path]:
-    """Render front, side, back, three-quarter, and face close-up preview PNGs."""
+def render_preview_images(
+    cfg: SoldierConfig,
+    cameras: dict[str, bpy.types.Object],
+    armature: bpy.types.Object | None = None,
+) -> list[Path]:
+    """Render front, side, back, three-quarter, and face close-up PNGs in clean neutral A-pose."""
     rendered: list[Path] = []
     if not cfg.render_previews:
         return rendered
     cfg.preview_dir.mkdir(parents=True, exist_ok=True)
     scene = bpy.context.scene
+    if armature is not None:
+        armature.data.pose_position = "REST"
+        _reset_pose(armature)
+        bpy.context.view_layer.update()
     for cname, cam in cameras.items():
         out_file = cfg.preview_dir / f"{cname}.png"
         scene.camera = cam
@@ -3919,6 +4135,10 @@ def render_preview_images(cfg: SoldierConfig, cameras: dict[str, bpy.types.Objec
                 rendered.append(out_file)
         except RuntimeError as exc:
             print(f"WARNING: Could not render preview '{cname}' in this Blender environment: {exc}")
+    if armature is not None:
+        armature.data.pose_position = "POSE"
+        _reset_pose(armature)
+        bpy.context.view_layer.update()
     return rendered
 
 
@@ -4207,7 +4427,7 @@ def main() -> int:
     cameras = setup_preview_scene(cfg, col_studio)
     save_blend_file(cfg.output_blend)
     exported = export_glb(armature, lod0_meshes, sockets, lod_map, rifle_objs, cfg, body_info["used_external_base"])
-    rendered = render_preview_images(cfg, cameras)
+    rendered = render_preview_images(cfg, cameras, armature=armature)
 
     registry = {
         "body": body_objs,

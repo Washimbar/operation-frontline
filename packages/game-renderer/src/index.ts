@@ -227,6 +227,7 @@ export class TacticalArenaRenderer {
   private oceanBumpTexture: DynamicTexture | null = null;
   private glbPlayerAnim: CharacterAnimationController | null = null;
   private glbPlayerRoot: TransformNode | null = null;
+  private glbWeaponSocket: TransformNode | null = null;
   private readonly realismPipeline: RealismPipelineHandle;
   private currentQuality: GraphicsQualityPreset;
 
@@ -959,6 +960,9 @@ export class TacticalArenaRenderer {
         tpsOld?.dispose();
         tpsNew.setEnabled(wasEnabled);
         this.playerRig.weaponMeshes.set(cat, tpsNew);
+        if (cat === "assault_rifle") {
+          this.playerRig.muzzleFlash.position.set(0, 0.096, 0.67);
+        }
       }
     }
 
@@ -991,7 +995,10 @@ export class TacticalArenaRenderer {
    * to the right-hand bone. If absent, keeps the procedural soldier with zero errors.
    */
   async tryLoadExternalCharacterModel(url: string): Promise<boolean> {
-    const container = await tryLoadCharacterContainer(this.scene, url);
+    const container = url.endsWith(".json")
+      ? await tryLoadCharacterContainer(this.scene, url)
+      : ((await this.assetManager.loadContainer(url)) ??
+        (await tryLoadCharacterContainer(this.scene, url)));
     if (!container) return false;
 
     const instantiated = container.instantiateModelsToScene(undefined, false, {
@@ -1003,13 +1010,31 @@ export class TacticalArenaRenderer {
       node.parent = rootNode;
     }
 
-    const skeleton = instantiated.skeletons[0];
-    if (skeleton) {
-      const handBone = findRightHandBone(skeleton);
-      const firstMesh = instantiated.rootNodes[0] as Mesh | undefined;
-      if (handBone && firstMesh) {
-        this.playerRig.weaponHolder.attachToBone(handBone, firstMesh);
-        this.playerRig.weaponHolder.position.set(0, 0, 0);
+    const socketNeedles = ["socket_weapon_primary", "socket_weapon_right", "socket_right_hand"];
+    const socketNode =
+      rootNode
+        .getChildTransformNodes(false)
+        .find((n) => socketNeedles.some((s) => n.name.toLowerCase().includes(s))) ?? null;
+    this.glbWeaponSocket = socketNode;
+
+    // Keep weaponHolder parented to clean left-handed playerRig.root (avoiding double glTF -Z
+    // handedness inversion when attaching a glTF weapon under a glTF character node) and copy
+    // the animated right-hand socket world position into root space each frame.
+    if (socketNode) {
+      this.playerRig.weaponHolder.parent = this.playerRig.root;
+      this.playerRig.weaponHolder.rotationQuaternion = null;
+      this.playerRig.weaponHolder.scaling.set(1, 1, 1);
+      this.playerRig.weaponHolder.position.set(0.118, 1.325, 0.375);
+      this.playerRig.weaponHolder.rotation.set(0, 0, 0);
+    } else {
+      const skeleton = instantiated.skeletons[0];
+      if (skeleton) {
+        const handBone = findRightHandBone(skeleton);
+        const firstMesh = instantiated.rootNodes[0] as Mesh | undefined;
+        if (handBone && firstMesh) {
+          this.playerRig.weaponHolder.attachToBone(handBone, firstMesh);
+          this.playerRig.weaponHolder.position.set(0, 0, 0);
+        }
       }
     }
 
@@ -1035,6 +1060,26 @@ export class TacticalArenaRenderer {
 
     if (this.glbPlayerAnim && this.glbPlayerRoot && animState) {
       this.glbPlayerAnim.setState(animState);
+      if (this.glbWeaponSocket) {
+        const rootWorld = this.playerRig.root.computeWorldMatrix(true);
+        const invRoot = rootWorld.clone().invert();
+        this.glbWeaponSocket.computeWorldMatrix(true);
+        const gripWorld = this.glbWeaponSocket.getAbsolutePosition();
+        const gripLocal = Vector3.TransformCoordinates(gripWorld, invRoot);
+        this.playerRig.weaponHolder.position.copyFrom(gripLocal);
+        this.playerRig.weaponHolder.rotationQuaternion = null;
+        if (animState === "sprint") {
+          // Tactical two-handed low-ready carry angled across the chest
+          this.playerRig.weaponHolder.rotation.set(0.28, -0.62, 0);
+        } else if (prone) {
+          this.playerRig.weaponHolder.rotation.set(Math.max(-0.35, Math.min(0.25, -pitch)), 0, 0);
+        } else if (animState === "dead") {
+          this.playerRig.weaponHolder.rotation.set(0, 0, Math.PI * 0.5);
+        } else {
+          // Aim dead straight forward toward crosshair with smooth vertical pitch tracking
+          this.playerRig.weaponHolder.rotation.set(-pitch, 0, 0);
+        }
+      }
       this.playerRig.muzzleFlash.setEnabled(muzzleFlashActive);
       return;
     }

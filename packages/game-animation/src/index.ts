@@ -78,6 +78,26 @@ const CLIP_MATCHERS: Readonly<Record<CharacterAnimState, readonly string[]>> = {
   dead: ["death", "dead", "die"],
 };
 
+const UPPER_BODY_CLIP_MATCHERS: Readonly<
+  Record<Exclude<UpperBodyActionState, "none">, readonly string[]>
+> = {
+  aim_ads: ["rifle_aim", "aim_ads", "aim"],
+  firing: ["rifle_fire", "fire", "shoot"],
+  reloading: ["reload"],
+};
+
+export function matchUpperBodyClip(
+  groups: readonly AnimationGroup[],
+  action: UpperBodyActionState,
+): AnimationGroup | null {
+  if (action === "none") return null;
+  for (const needle of UPPER_BODY_CLIP_MATCHERS[action]) {
+    const found = groups.find((g) => g.name.toLowerCase().includes(needle));
+    if (found) return found;
+  }
+  return null;
+}
+
 export function matchAnimationClip(
   groups: readonly AnimationGroup[],
   state: CharacterAnimState,

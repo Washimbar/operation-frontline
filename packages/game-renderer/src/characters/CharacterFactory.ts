@@ -5,6 +5,7 @@ import {
   type Scene,
   type ShadowGenerator,
   TransformNode,
+  Vector3,
 } from "@babylonjs/core";
 import { CharacterAnimationController, findRightHandBone } from "@frontline/game-animation";
 import type { WeaponCategory } from "@frontline/shared-types";
@@ -98,6 +99,7 @@ class GlbCharacterRigAdapter implements ICharacterRig {
   readonly isGlbBacked = true;
   readonly root: TransformNode;
   readonly weaponHolder: TransformNode;
+  private readonly socketNode: TransformNode | null;
   private readonly animator: CharacterAnimationController;
 
   constructor(id: string, scene: Scene, container: AssetContainer) {
@@ -113,12 +115,26 @@ class GlbCharacterRigAdapter implements ICharacterRig {
       node.parent = this.root;
     }
 
-    const skeleton = instantiated.skeletons[0];
-    if (skeleton) {
-      const handBone = findRightHandBone(skeleton);
-      const firstMesh = instantiated.rootNodes[0] as Mesh | undefined;
-      if (handBone && firstMesh) {
-        this.weaponHolder.attachToBone(handBone, firstMesh);
+    const socketNeedles = ["socket_weapon_primary", "socket_weapon_right", "socket_right_hand"];
+    const socketNode =
+      this.root
+        .getChildTransformNodes(false)
+        .find((n) => socketNeedles.some((s) => n.name.toLowerCase().includes(s))) ?? null;
+    this.socketNode = socketNode;
+    if (socketNode) {
+      this.weaponHolder.parent = this.root;
+      this.weaponHolder.rotationQuaternion = null;
+      this.weaponHolder.scaling.set(1, 1, 1);
+      this.weaponHolder.position.set(0.118, 1.325, 0.375);
+      this.weaponHolder.rotation.set(0, 0, 0);
+    } else {
+      const skeleton = instantiated.skeletons[0];
+      if (skeleton) {
+        const handBone = findRightHandBone(skeleton);
+        const firstMesh = instantiated.rootNodes[0] as Mesh | undefined;
+        if (handBone && firstMesh) {
+          this.weaponHolder.attachToBone(handBone, firstMesh);
+        }
       }
     }
 
@@ -142,6 +158,21 @@ class GlbCharacterRigAdapter implements ICharacterRig {
     this.root.rotation.y = pose.yaw;
     if (pose.animState) {
       this.animator.setState(pose.animState);
+    }
+    if (this.socketNode) {
+      const invRoot = this.root.computeWorldMatrix(true).clone().invert();
+      this.socketNode.computeWorldMatrix(true);
+      this.weaponHolder.position.copyFrom(
+        Vector3.TransformCoordinates(this.socketNode.getAbsolutePosition(), invRoot),
+      );
+      this.weaponHolder.rotationQuaternion = null;
+      if (pose.animState === "sprint") {
+        this.weaponHolder.rotation.set(0.28, -0.62, 0);
+      } else if (pose.prone) {
+        this.weaponHolder.rotation.set(Math.max(-0.35, Math.min(0.25, -pose.pitch)), 0, 0);
+      } else {
+        this.weaponHolder.rotation.set(-pose.pitch, 0, 0);
+      }
     }
   }
 
