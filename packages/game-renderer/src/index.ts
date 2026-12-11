@@ -70,6 +70,7 @@ import {
   createTerrainDetailTexture,
   createWeatheredMaterials,
 } from "./materials.js";
+import { type RealismPipelineHandle, createRealismPostProcessing } from "./postprocessing.js";
 import {
   type DetailedHumanoidRig,
   buildDetailedWeaponMesh,
@@ -226,6 +227,7 @@ export class TacticalArenaRenderer {
   private oceanBumpTexture: DynamicTexture | null = null;
   private glbPlayerAnim: CharacterAnimationController | null = null;
   private glbPlayerRoot: TransformNode | null = null;
+  private readonly realismPipeline: RealismPipelineHandle;
   private currentQuality: GraphicsQualityPreset;
 
   constructor(
@@ -275,6 +277,9 @@ export class TacticalArenaRenderer {
       : null;
     if (this.shadowGenerator) {
       this.shadowGenerator.usePercentageCloserFiltering = true;
+      this.shadowGenerator.filteringQuality = ShadowGenerator.QUALITY_HIGH;
+      this.shadowGenerator.bias = 0.0005;
+      this.shadowGenerator.normalBias = 0.02;
     }
 
     if (terrain) {
@@ -310,6 +315,7 @@ export class TacticalArenaRenderer {
     this.safeZoneWall = this.buildSafeZoneWall();
     this.aircraftRoot = this.buildDropAircraft();
     this.parachuteMesh = this.buildParachuteCanopy();
+    this.realismPipeline = createRealismPostProcessing(this.scene, quality);
   }
 
   applyQualityPreset(quality: GraphicsQualityPreset): void {
@@ -317,6 +323,7 @@ export class TacticalArenaRenderer {
     const preset = QUALITY_PRESETS[quality];
     this.scene.getEngine().setHardwareScalingLevel(preset.hardwareScaling);
     this.sunLight.shadowEnabled = preset.shadowsEnabled;
+    this.realismPipeline.applyQuality(quality);
   }
 
   getQualityPreset(): GraphicsQualityPreset {
@@ -1212,6 +1219,7 @@ export class TacticalArenaRenderer {
   }
 
   dispose(): void {
+    this.realismPipeline.dispose();
     this.glbPlayerAnim?.dispose();
     this.glbPlayerAnim = null;
     this.playerCharacter.dispose();
