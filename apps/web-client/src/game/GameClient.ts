@@ -278,10 +278,13 @@ export class GameClient {
       this.rng,
       (x, z) => this.terrain.getWalkableGroundY(x, z),
       (x, z) => this.terrain.isWater(x, z),
-      38,
-      105,
+      48,
+      Math.round(this.terrain.config.halfExtent * 0.72),
     );
-    this.safeZone = new SafeZoneController(135, this.rng);
+    this.safeZone = new SafeZoneController(
+      Math.round(this.terrain.config.halfExtent * 0.92),
+      this.rng,
+    );
 
     this.cameraManager = new CameraManager({
       scene: this.renderer.scene,
@@ -769,10 +772,13 @@ export class GameClient {
       this.rng,
       (x, z) => this.terrain.getWalkableGroundY(x, z),
       (x, z) => this.terrain.isWater(x, z),
-      38,
-      105,
+      48,
+      Math.round(this.terrain.config.halfExtent * 0.72),
     );
-    this.safeZone = new SafeZoneController(135, this.rng);
+    this.safeZone = new SafeZoneController(
+      Math.round(this.terrain.config.halfExtent * 0.92),
+      this.rng,
+    );
     this.aircraftProgress = 0;
     this.zoneDamageAccum = 0;
     this.crouchToggle = false;

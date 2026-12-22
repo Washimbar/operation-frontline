@@ -18,7 +18,6 @@ import {
   StandardMaterial,
   TransformNode,
   Vector3,
-  VertexBuffer,
 } from "@babylonjs/core";
 import {
   CharacterAnimationController,
@@ -64,10 +63,10 @@ import {
   validateSkeleton,
 } from "./characters/CharacterTypes.js";
 import { FpsArmRig } from "./characters/FpsArmRig.js";
+import { TerrainChunkRenderer } from "./environment/TerrainChunkRenderer.js";
 import {
   createAtmosphericSkyDome,
   createOceanWaterMaterial,
-  createTerrainDetailTexture,
   createWeatheredMaterials,
 } from "./materials.js";
 import { type RealismPipelineHandle, createRealismPostProcessing } from "./postprocessing.js";
@@ -88,6 +87,7 @@ export {
   FpsArmRig,
   REQUIRED_HUMANOID_BONES,
   SKELETON_VERSION,
+  TerrainChunkRenderer,
   WEAPON_MOUNT_SOCKETS,
   collectManifestUrls,
   fetchAssetManifest,
@@ -237,6 +237,7 @@ export class TacticalArenaRenderer {
   private readonly aircraftRoot: TransformNode;
   private readonly parachuteMesh: Mesh;
   private oceanBumpTexture: DynamicTexture | null = null;
+  private terrainChunkRenderer: TerrainChunkRenderer | null = null;
   private glbPlayerAnim: CharacterAnimationController | null = null;
   private glbPlayerRoot: TransformNode | null = null;
   private glbWeaponSocket: TransformNode | null = null;
@@ -265,7 +266,7 @@ export class TacticalArenaRenderer {
     this.scene.clearColor = new Color4(0.56, 0.68, 0.78, 1);
     this.scene.fogMode = Scene.FOGMODE_EXP2;
     this.scene.fogColor = new Color3(0.68, 0.74, 0.78);
-    this.scene.fogDensity = terrain ? 0.0028 : 0.0065;
+    this.scene.fogDensity = terrain ? 0.00095 : 0.0065;
 
     createAtmosphericSkyDome(this.scene);
 
@@ -355,47 +356,7 @@ export class TacticalArenaRenderer {
 
   private buildIslandTerrain(terrain: IslandTerrain): void {
     const size = terrain.config.halfExtent * 2;
-    const subdivisions = 72;
-    const mesh = MeshBuilder.CreateGround(
-      "island-terrain",
-      { width: size, height: size, subdivisions, updatable: true },
-      this.scene,
-    );
-
-    const positions = mesh.getVerticesData(VertexBuffer.PositionKind);
-    if (positions) {
-      const colors: number[] = [];
-      for (let i = 0; i < positions.length; i += 3) {
-        const vx = positions[i] ?? 0;
-        const vz = positions[i + 2] ?? 0;
-        const vy = terrain.getHeightAt(vx, vz);
-        positions[i + 1] = vy;
-
-        const biome = terrain.getBiomeAt(vx, vz);
-        if (biome === "water") {
-          colors.push(0.14, 0.28, 0.32, 1);
-        } else if (biome === "sand") {
-          colors.push(0.76, 0.68, 0.5, 1);
-        } else if (biome === "rock") {
-          colors.push(0.46, 0.45, 0.43, 1);
-        } else {
-          const shade = 0.85 + Math.min(0.25, vy * 0.03);
-          colors.push(0.26 * shade, 0.42 * shade, 0.22 * shade, 1);
-        }
-      }
-      mesh.updateVerticesData(VertexBuffer.PositionKind, positions);
-      mesh.setVerticesData(VertexBuffer.ColorKind, colors);
-      mesh.createNormals(false);
-    }
-
-    const mat = new StandardMaterial("island-terrain-mat", this.scene);
-    mat.specularColor = new Color3(0.05, 0.05, 0.05);
-    const detailTex = createTerrainDetailTexture(this.scene);
-    if (detailTex) {
-      mat.diffuseTexture = detailTex;
-    }
-    mesh.material = mat;
-    mesh.receiveShadows = true;
+    this.terrainChunkRenderer = new TerrainChunkRenderer(this.scene, terrain);
 
     // Surrounding ocean water plane with animated ripples
     const water = MeshBuilder.CreateGround(
@@ -1094,6 +1055,7 @@ export class TacticalArenaRenderer {
   ): void {
     this.playerRig.root.position.set(position.x, position.y, position.z);
     this.playerRig.root.rotation.y = yaw;
+    this.terrainChunkRenderer?.update(position.x, position.z);
 
     if (this.glbPlayerAnim && this.glbPlayerRoot && animState) {
       this.glbPlayerAnim.setState(animState);
@@ -1372,6 +1334,8 @@ export class TacticalArenaRenderer {
 
   dispose(): void {
     this.realismPipeline.dispose();
+    this.terrainChunkRenderer?.dispose();
+    this.terrainChunkRenderer = null;
     this.glbPlayerAnim?.dispose();
     this.glbPlayerAnim = null;
     this.playerCharacter.dispose();
