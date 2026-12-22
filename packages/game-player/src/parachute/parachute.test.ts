@@ -77,4 +77,3 @@ describe("ParachutePhysics", () => {
     expect(flight.phase).toBe("LANDED");
   });
 });
-

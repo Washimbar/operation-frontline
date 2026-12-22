@@ -1,7 +1,9 @@
 import type { WeaponCategory } from "@frontline/shared-types";
 
+import { AirdropAudioController } from "./AirdropAudio.js";
 import { ParachuteAudioController } from "./ParachuteAudio.js";
 
+export { AirdropAudioController } from "./AirdropAudio.js";
 export { ParachuteAudioController } from "./ParachuteAudio.js";
 
 export interface ExternalAudioMap {
@@ -20,6 +22,7 @@ export class TacticalAudioEngine {
   private aircraftOsc: OscillatorNode | null = null;
   private aircraftGain: GainNode | null = null;
   private readonly parachuteAudio = new ParachuteAudioController();
+  private readonly airdropAudio = new AirdropAudioController();
 
   unlock(): void {
     if (typeof window === "undefined") return;
@@ -85,6 +88,22 @@ export class TacticalAudioEngine {
 
   syncParachuteAudio(phase: string): void {
     this.parachuteAudio.syncFlightWind(this.ctx, this.muted, phase);
+  }
+
+  syncAirdropAudio(
+    stage: string,
+    parachutePhase: string,
+    distanceToAircraftMeters: number,
+    aircraftActive: boolean,
+  ): void {
+    this.airdropAudio.onStageTransition(this.ctx, this.muted, stage);
+    const engineVol = this.airdropAudio.computeAircraftEngineVolume(
+      stage,
+      distanceToAircraftMeters,
+      aircraftActive,
+    );
+    this.setAircraftEngineAudio(engineVol > 0.002, engineVol);
+    this.parachuteAudio.syncFlightWind(this.ctx, this.muted, parachutePhase);
   }
 
   setAircraftEngineAudio(active: boolean, volume = 0.08): void {

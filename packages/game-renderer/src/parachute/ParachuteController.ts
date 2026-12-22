@@ -1,13 +1,7 @@
 import type { TransformNode } from "@babylonjs/core";
 
 export type ParachuteVisualPhase =
-  | "AIRCRAFT"
-  | "FREEFALL"
-  | "DEPLOYING"
-  | "INFLATING"
-  | "GLIDING"
-  | "LANDING"
-  | "LANDED";
+  "AIRCRAFT" | "FREEFALL" | "DEPLOYING" | "INFLATING" | "GLIDING" | "LANDING" | "LANDED";
 
 export interface ParachuteVisualState {
   readonly phase: ParachuteVisualPhase;
@@ -94,4 +88,3 @@ export class ParachuteController {
     }
   }
 }
-

@@ -124,4 +124,3 @@ export class ParachuteAudioController {
     this.windGain = null;
   }
 }
-

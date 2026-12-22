@@ -21,6 +21,15 @@ export {
   type ParachuteStepResult,
   stepParachutePhysics,
 } from "./parachute/ParachutePhysics.js";
+export {
+  DEFAULT_SOLSTICE_AIRCRAFT_ROUTE,
+  type AircraftPose,
+  type AircraftRouteConfig,
+  type AirdropStage,
+  evaluateAircraftRoute,
+  getRearRampExitPosition,
+  resolveAirdropStage,
+} from "./airdrop/AirdropState.js";
 
 export type DeploymentState = "aircraft" | "freefall" | "parachuting" | "ground";
 

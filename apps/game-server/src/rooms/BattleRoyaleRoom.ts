@@ -30,11 +30,14 @@ import {
 } from "@frontline/game-loot";
 import { raycastAabb, raycastWorld } from "@frontline/game-physics";
 import {
+  DEFAULT_SOLSTICE_AIRCRAFT_ROUTE,
   type PlayerInputCommand,
   type PlayerState,
   createPlayerState,
+  evaluateAircraftRoute,
   getLookDirection,
   getPlayerEyePosition,
+  getRearRampExitPosition,
   stepPlayerMovement,
 } from "@frontline/game-player";
 import {
@@ -355,7 +358,14 @@ export class BattleRoyaleRoom extends Room<{ state: MatchRoomState }> {
         parsed.data.action === "jump_aircraft" &&
         c.player.deploymentState === "aircraft"
       ) {
+        const pose = evaluateAircraftRoute(
+          DEFAULT_SOLSTICE_AIRCRAFT_ROUTE,
+          this.state.aircraft.progress,
+        );
+        c.player.position = getRearRampExitPosition(pose.position, pose.yaw);
         c.player.deploymentState = "freefall";
+        c.player.parachute.phase = "FREEFALL";
+        c.player.grounded = false;
       }
     });
 
@@ -586,6 +596,37 @@ export class BattleRoyaleRoom extends Room<{ state: MatchRoomState }> {
     this.safeZone.step(dtSeconds);
     const szSnap = this.safeZone.getSnapshot();
     this.syncSafeZoneToState();
+
+    // Advance authoritative C-130 aircraft route deterministically for all clients
+    if (this.state.aircraft.active) {
+      const nextProgress = Math.min(
+        1,
+        this.state.aircraft.progress + dtSeconds / DEFAULT_SOLSTICE_AIRCRAFT_ROUTE.durationSeconds,
+      );
+      const pose = evaluateAircraftRoute(DEFAULT_SOLSTICE_AIRCRAFT_ROUTE, nextProgress);
+      this.state.aircraft.progress = pose.progress;
+      this.state.aircraft.active = pose.active;
+      this.state.aircraft.x = pose.position.x;
+      this.state.aircraft.y = pose.position.y;
+      this.state.aircraft.z = pose.position.z;
+      this.state.aircraft.yaw = pose.yaw;
+      this.state.aircraft.rampOpen = pose.rampOpen;
+
+      let passengers = 0;
+      for (const c of this.contestants.values()) {
+        if (c.player.alive && c.player.deploymentState === "aircraft") {
+          passengers += 1;
+          c.player.position = { x: pose.position.x, y: pose.position.y - 2, z: pose.position.z };
+          if (pose.forceEject) {
+            c.player.position = getRearRampExitPosition(pose.position, pose.yaw);
+            c.player.deploymentState = "freefall";
+            c.player.parachute.phase = "FREEFALL";
+            c.player.grounded = false;
+          }
+        }
+      }
+      this.state.aircraft.passengersRemaining = passengers;
+    }
 
     const getGroundHeight = (x: number, z: number): number => this.terrain.getHeightAt(x, z);
 

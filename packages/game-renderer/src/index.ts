@@ -1173,6 +1173,11 @@ export class TacticalArenaRenderer {
     timeSeconds = 0,
     muzzleFlashActive = false,
     animState?: CharacterAnimState,
+    airbornePosture?: {
+      readonly mode: "freefall" | "parachuting";
+      readonly bankRad: number;
+      readonly diving: boolean;
+    },
   ): void {
     this.playerRig.root.position.set(position.x, position.y, position.z);
     this.playerRig.root.rotation.y = yaw;
@@ -1180,6 +1185,18 @@ export class TacticalArenaRenderer {
 
     if (this.glbPlayerAnim && this.glbPlayerRoot && animState) {
       this.glbPlayerAnim.setState(animState);
+      if (airbornePosture?.mode === "freefall") {
+        // Belly-to-earth or head-down skydiving posture with aerodynamic banking
+        this.glbPlayerRoot.rotation.set(
+          airbornePosture.diving ? 1.48 : 1.18,
+          0,
+          airbornePosture.bankRad,
+        );
+      } else if (airbornePosture?.mode === "parachuting") {
+        this.glbPlayerRoot.rotation.set(0.12, 0, airbornePosture.bankRad * 0.45);
+      } else {
+        this.glbPlayerRoot.rotation.set(0, 0, 0);
+      }
       if (this.glbWeaponSocket) {
         const rootWorld = this.playerRig.root.computeWorldMatrix(true);
         const invRoot = rootWorld.clone().invert();

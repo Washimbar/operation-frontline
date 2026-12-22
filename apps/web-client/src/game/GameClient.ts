@@ -37,12 +37,17 @@ import {
 } from "@frontline/game-network";
 import { raycastWorld } from "@frontline/game-physics";
 import {
+  type AirdropStage,
+  DEFAULT_SOLSTICE_AIRCRAFT_ROUTE,
   type DeploymentState,
   type PlayerInputCommand,
   type PlayerState,
   createPlayerState,
+  evaluateAircraftRoute,
   getLookDirection,
   getPlayerEyePosition,
+  getRearRampExitPosition,
+  resolveAirdropStage,
   stepPlayerMovement,
 } from "@frontline/game-player";
 import {
@@ -121,7 +126,9 @@ export interface HudSnapshot {
   readonly smokeGrenades: number;
   readonly alive: boolean;
   readonly deploymentState: DeploymentState;
+  readonly airdropStage: AirdropStage;
   readonly altitudeMeters: number;
+  readonly verticalSpeedMps: number;
   readonly crouching: boolean;
   readonly prone: boolean;
   readonly sprinting: boolean;
@@ -667,7 +674,7 @@ export class GameClient {
     switch (action) {
       case "jump":
         if (this.player.deploymentState === "aircraft") {
-          this.player.deploymentState = "freefall";
+          this.exitAircraftRearRamp();
         } else if (this.crouchToggle || this.proneToggle) {
           this.crouchToggle = false;
           this.proneToggle = false;
@@ -875,7 +882,7 @@ export class GameClient {
     if (this.backpackOpen) return;
 
     if (e.code === "Space" && this.player.deploymentState === "aircraft") {
-      this.player.deploymentState = "freefall";
+      this.exitAircraftRearRamp();
       this.emitSnapshot();
       return;
     }
@@ -1212,7 +1219,19 @@ export class GameClient {
         pitchRad: this.player.parachute.pitchRad,
         timeSeconds: this.elapsedSeconds,
       });
-      this.audio.syncParachuteAudio(this.player.parachute.phase);
+      const acPose = evaluateAircraftRoute(DEFAULT_SOLSTICE_AIRCRAFT_ROUTE, this.aircraftProgress);
+      const distToAircraft = vec3Distance(this.player.position, acPose.position);
+      const airdropStage = resolveAirdropStage(
+        this.player.deploymentState,
+        this.player.parachute.phase,
+        this.aircraftProgress,
+      );
+      this.audio.syncAirdropAudio(
+        airdropStage,
+        this.player.parachute.phase,
+        distToAircraft,
+        acPose.active,
+      );
       this.renderer.stepEffects(dtSeconds);
       this.cameraManager.update(dtSeconds);
 
@@ -1227,6 +1246,14 @@ export class GameClient {
         sprinting: this.player.sprinting,
         horizontalSpeed: horizSpeed,
       });
+      const airbornePosture =
+        this.player.deploymentState === "freefall" || this.player.deploymentState === "parachuting"
+          ? {
+              mode: this.player.deploymentState,
+              bankRad: this.player.parachute.bankRad,
+              diving: this.keys.has("ShiftLeft") || this.keys.has("ShiftRight"),
+            }
+          : undefined;
       this.renderer.syncPlayerBody(
         this.player.position,
         this.player.yaw,
@@ -1237,6 +1264,7 @@ export class GameClient {
         this.elapsedSeconds,
         this.loadout.muzzleFlashTimer > 0,
         animState,
+        airbornePosture,
       );
       this.renderer.syncViewModel(
         eye,
@@ -1304,30 +1332,30 @@ export class GameClient {
     // Boost passive health regen & sprint multiplier
     stepBoostDecayAndHeal(this.inventory, this.player, dtSeconds);
 
-    // Aircraft flight across 1.28 km Solstice Island (-460,-460) -> (+460,+460)
+    // Aircraft flight across 1.28 km Solstice Island using deterministic route
     if (this.aircraftProgress < 1) {
-      this.aircraftProgress = Math.min(1, this.aircraftProgress + dtSeconds / 32);
-      const ax = -460 + this.aircraftProgress * 920;
-      const az = -460 + this.aircraftProgress * 920;
-      const rampOpen = this.aircraftProgress > 0.08;
-      this.renderer.syncAircraft({ x: ax, y: 145, z: az }, Math.PI * 0.25, true, dtSeconds, {
-        rampOpen,
+      this.aircraftProgress = Math.min(
+        1,
+        this.aircraftProgress + dtSeconds / DEFAULT_SOLSTICE_AIRCRAFT_ROUTE.durationSeconds,
+      );
+      const pose = evaluateAircraftRoute(DEFAULT_SOLSTICE_AIRCRAFT_ROUTE, this.aircraftProgress);
+      this.renderer.syncAircraft(pose.position, pose.yaw, pose.active, dtSeconds, {
+        rampOpen: pose.rampOpen,
         gearRetracted: true,
       });
-      this.audio.setAircraftEngineAudio(
-        this.player.deploymentState === "aircraft" || this.aircraftProgress < 0.95,
-        this.player.deploymentState === "aircraft" ? 0.09 : 0.03,
-      );
 
       if (this.player.deploymentState === "aircraft") {
-        this.player.position = { x: ax, y: 143, z: az };
-        if (this.aircraftProgress >= 0.88) {
-          this.player.deploymentState = "freefall";
+        this.player.position = {
+          x: pose.position.x,
+          y: pose.position.y - 2,
+          z: pose.position.z,
+        };
+        if (pose.forceEject) {
+          this.exitAircraftRearRamp();
         }
       }
     } else {
       this.renderer.syncAircraft({ x: 640, y: 145, z: 640 }, Math.PI * 0.25, false, dtSeconds);
-      this.audio.setAircraftEngineAudio(false);
     }
 
     // Safe Zone progression & blue-zone damage
@@ -1566,6 +1594,19 @@ export class GameClient {
     }
   }
 
+  private exitAircraftRearRamp(): void {
+    const pose = evaluateAircraftRoute(DEFAULT_SOLSTICE_AIRCRAFT_ROUTE, this.aircraftProgress);
+    this.player.position = getRearRampExitPosition(pose.position, pose.yaw);
+    this.player.velocity = {
+      x: Math.sin(pose.yaw) * 8,
+      y: -6,
+      z: Math.cos(pose.yaw) * 8,
+    };
+    this.player.deploymentState = "freefall";
+    this.player.parachute.phase = "FREEFALL";
+    this.player.grounded = false;
+  }
+
   private getAliveBotsCount(): number {
     let count = 0;
     for (const bot of this.bots) {
@@ -1705,7 +1746,13 @@ export class GameClient {
       smokeGrenades: this.inventory.smokeGrenades,
       alive: this.player.alive,
       deploymentState: this.player.deploymentState,
+      airdropStage: resolveAirdropStage(
+        this.player.deploymentState,
+        this.player.parachute.phase,
+        this.aircraftProgress,
+      ),
       altitudeMeters: Math.max(0, Math.round(this.player.position.y - groundY)),
+      verticalSpeedMps: Math.round(Math.abs(this.player.velocity.y)),
       crouching: this.player.crouching,
       prone: this.player.prone,
       sprinting: this.player.sprinting,

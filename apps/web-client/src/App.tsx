@@ -455,21 +455,49 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
       ) : null}
 
       {hud.phase === "playing" && hud.deploymentState !== "ground" ? (
-        <div className="drop-banner">
-          {hud.deploymentState === "aircraft" ? (
-            <>
-              <strong>IN DROP AIRCRAFT</strong>
-              <span>Press [SPACE] to Jump · ALT {hud.altitudeMeters}m</span>
-            </>
-          ) : (
-            <>
-              <strong>
-                {hud.deploymentState === "parachuting" ? "PARACHUTE DEPLOYED" : "FREEFALL"}
-              </strong>
-              <span>Steer with [WASD] · ALT {hud.altitudeMeters}m</span>
-            </>
-          )}
-        </div>
+        <>
+          <aside className="airdrop-altimeter" aria-label="Airdrop altimeter">
+            <div className="alt-header">{hud.airdropStage.replace(/([A-Z])/g, " $1").trim()}</div>
+            <div className="alt-gauge">
+              <div className="alt-auto-line" title="Auto-deploy 38m" />
+              <div
+                className="alt-fill"
+                style={{ height: `${Math.min(100, (hud.altitudeMeters / 150) * 100)}%` }}
+              />
+            </div>
+            <div className="alt-readout">
+              <strong>{hud.altitudeMeters}m</strong>
+              <span>{hud.verticalSpeedMps} m/s</span>
+            </div>
+          </aside>
+          <div className="drop-banner">
+            {hud.deploymentState === "aircraft" ? (
+              <>
+                <strong>
+                  {hud.airdropStage === "ReadyToJump"
+                    ? "RAMP OPEN — READY TO JUMP"
+                    : "C-130 TRANSPORT IN FLIGHT"}
+                </strong>
+                <span>Press [SPACE] to Jump · ALT {hud.altitudeMeters}m</span>
+              </>
+            ) : (
+              <>
+                <strong>
+                  {hud.deploymentState === "parachuting"
+                    ? hud.airdropStage === "Landing"
+                      ? "LANDING FLARE"
+                      : "RAM-AIR PARACHUTE"
+                    : "FREEFALL"}
+                </strong>
+                <span>
+                  {hud.deploymentState === "freefall"
+                    ? "[WASD] Steer · [SHIFT] Dive · [SPACE] Deploy Chute"
+                    : "[W] Glide · [S] Brake/Flare · [A/D] Bank · [SHIFT] Dive"}
+                </span>
+              </>
+            )}
+          </div>
+        </>
       ) : null}
 
       {/* Vehicle HUD */}
