@@ -92,4 +92,3 @@ export function ridgedFbm2D(
 
   return norm > 0 ? sum / norm : 0;
 }
-

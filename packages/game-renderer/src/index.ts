@@ -63,6 +63,10 @@ import {
   validateSkeleton,
 } from "./characters/CharacterTypes.js";
 import { FpsArmRig } from "./characters/FpsArmRig.js";
+import {
+  type AircraftFlightOptions,
+  TransportAircraftController,
+} from "./aircraft/TransportAircraftController.js";
 import { TerrainChunkRenderer } from "./environment/TerrainChunkRenderer.js";
 import {
   createAtmosphericSkyDome,
@@ -88,10 +92,12 @@ export {
   REQUIRED_HUMANOID_BONES,
   SKELETON_VERSION,
   TerrainChunkRenderer,
+  TransportAircraftController,
   WEAPON_MOUNT_SOCKETS,
   collectManifestUrls,
   fetchAssetManifest,
   validateSkeleton,
+  type AircraftFlightOptions,
   type AssetLoadProgress,
   type AudioAssetManifest,
   type CharacterAppearanceConfig,
@@ -234,7 +240,7 @@ export class TacticalArenaRenderer {
   private readonly muzzleLight: PointLight;
   private readonly weaponParts = new Map<WeaponCategory, TransformNode>();
   private readonly safeZoneWall: Mesh;
-  private readonly aircraftRoot: TransformNode;
+  private readonly aircraftController: TransportAircraftController;
   private readonly parachuteMesh: Mesh;
   private oceanBumpTexture: DynamicTexture | null = null;
   private terrainChunkRenderer: TerrainChunkRenderer | null = null;
@@ -337,7 +343,7 @@ export class TacticalArenaRenderer {
     this.setActiveWeaponVisual("assault_rifle");
 
     this.safeZoneWall = this.buildSafeZoneWall();
-    this.aircraftRoot = this.buildDropAircraft();
+    this.aircraftController = new TransportAircraftController(this.scene);
     this.parachuteMesh = this.buildParachuteCanopy();
     this.realismPipeline = createRealismPostProcessing(this.scene, quality);
   }
@@ -630,43 +636,6 @@ export class TacticalArenaRenderer {
     return cyl;
   }
 
-  private buildDropAircraft(): TransformNode {
-    const root = new TransformNode("drop-aircraft", this.scene);
-    const mat = new PBRMetallicRoughnessMaterial("aircraft-mat", this.scene);
-    mat.baseColor = new Color3(0.32, 0.36, 0.4);
-    mat.metallic = 0.55;
-    mat.roughness = 0.5;
-
-    const fuselage = MeshBuilder.CreateBox(
-      "ac-body",
-      { width: 3.4, height: 2.8, depth: 16 },
-      this.scene,
-    );
-    fuselage.material = mat;
-    fuselage.parent = root;
-
-    const wings = MeshBuilder.CreateBox(
-      "ac-wings",
-      { width: 22, height: 0.5, depth: 3.6 },
-      this.scene,
-    );
-    wings.position.set(0, 0.8, 1);
-    wings.material = mat;
-    wings.parent = root;
-
-    const tail = MeshBuilder.CreateBox(
-      "ac-tail",
-      { width: 7, height: 0.4, depth: 2.2 },
-      this.scene,
-    );
-    tail.position.set(0, 1.2, -7);
-    tail.material = mat;
-    tail.parent = root;
-
-    root.setEnabled(false);
-    return root;
-  }
-
   private buildParachuteCanopy(): Mesh {
     const canopy = MeshBuilder.CreateSphere(
       "parachute-canopy",
@@ -689,10 +658,14 @@ export class TacticalArenaRenderer {
     this.safeZoneWall.scaling.set(radius, 1, radius);
   }
 
-  syncAircraft(position: Vec3Like, yaw: number, visible: boolean): void {
-    this.aircraftRoot.setEnabled(visible);
-    this.aircraftRoot.position.set(position.x, position.y, position.z);
-    this.aircraftRoot.rotation.y = yaw;
+  syncAircraft(
+    position: Vec3Like,
+    yaw: number,
+    visible: boolean,
+    dtSeconds = 0.016,
+    options?: AircraftFlightOptions,
+  ): void {
+    this.aircraftController.sync(position, yaw, visible, dtSeconds, options);
   }
 
   syncParachute(visible: boolean): void {
@@ -915,6 +888,19 @@ export class TacticalArenaRenderer {
     // 1. Character model
     if (manifest.characters.soldier) {
       await this.tryLoadExternalCharacterModel(manifest.characters.soldier);
+    }
+
+    // 1b. Military Transport Aircraft GLB
+    const aircraftUrl = manifest.aircraft?.transport;
+    if (aircraftUrl) {
+      const acInst = this.assetManager.instantiate(
+        aircraftUrl,
+        "glb-military-transport",
+        this.aircraftController.root,
+      );
+      if (acInst) {
+        this.aircraftController.attachGlb(acInst, this.shadowGenerator);
+      }
     }
 
     // 2. Weapons (both FPS viewmodel and TPS held weapon)
@@ -1334,6 +1320,7 @@ export class TacticalArenaRenderer {
 
   dispose(): void {
     this.realismPipeline.dispose();
+    this.aircraftController.dispose();
     this.terrainChunkRenderer?.dispose();
     this.terrainChunkRenderer = null;
     this.glbPlayerAnim?.dispose();

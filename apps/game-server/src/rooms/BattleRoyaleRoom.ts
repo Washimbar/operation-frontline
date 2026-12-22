@@ -38,6 +38,7 @@ import {
   stepPlayerMovement,
 } from "@frontline/game-player";
 import {
+  AircraftNetState,
   CLIENT_MSG,
   ClientDeployMessageSchema,
   ClientHealMessageSchema,
@@ -162,6 +163,12 @@ export class BattleRoyaleRoom extends Room<{ state: MatchRoomState }> {
     roomState.mapName = this.arena.name;
     roomState.mapHalfExtent = this.arena.halfExtent;
     roomState.phase = "playing";
+    roomState.aircraft = new AircraftNetState();
+    roomState.aircraft.active = true;
+    roomState.aircraft.x = -460;
+    roomState.aircraft.y = 145;
+    roomState.aircraft.z = -460;
+    roomState.aircraft.yaw = Math.PI * 0.25;
     roomState.safeZone = new SafeZoneNetState();
     this.state = roomState;
 

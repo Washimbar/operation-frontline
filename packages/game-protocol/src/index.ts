@@ -196,11 +196,23 @@ export const SafeZoneNetState = schema({
 });
 export type SafeZoneNetState = InstanceType<typeof SafeZoneNetState>;
 
+export const AircraftNetState = schema({
+  active: t.boolean().default(false),
+  x: t.float32().default(0),
+  y: t.float32().default(145),
+  z: t.float32().default(0),
+  yaw: t.float32().default(0.785),
+  progress: t.float32().default(0),
+  rampOpen: t.boolean().default(false),
+  passengersRemaining: t.uint16().default(0),
+});
+export type AircraftNetState = InstanceType<typeof AircraftNetState>;
+
 export const MatchRoomState = schema({
   matchId: t.string().default(""),
   mode: t.string().default("battle_royale"),
   mapName: t.string().default("Solstice Island"),
-  mapHalfExtent: t.float32().default(160),
+  mapHalfExtent: t.float32().default(640),
   phase: t.string().default("playing"),
   tick: t.uint32().default(0),
   elapsedSeconds: t.float32().default(0),
@@ -208,6 +220,7 @@ export const MatchRoomState = schema({
   totalPlayers: t.uint16().default(0),
   winnerId: t.string().default(""),
   winnerName: t.string().default(""),
+  aircraft: t.ref(AircraftNetState),
   safeZone: t.ref(SafeZoneNetState),
   players: t.map(PlayerNetState),
   loot: t.map(LootNetState),

@@ -1297,21 +1297,30 @@ export class GameClient {
     // Boost passive health regen & sprint multiplier
     stepBoostDecayAndHeal(this.inventory, this.player, dtSeconds);
 
-    // Aircraft flight across Solstice Island (-95,-95) -> (+95,+95)
+    // Aircraft flight across 1.28 km Solstice Island (-460,-460) -> (+460,+460)
     if (this.aircraftProgress < 1) {
-      this.aircraftProgress = Math.min(1, this.aircraftProgress + dtSeconds / 16);
-      const ax = -95 + this.aircraftProgress * 190;
-      const az = -95 + this.aircraftProgress * 190;
-      this.renderer.syncAircraft({ x: ax, y: 68, z: az }, Math.PI * 0.25, true);
+      this.aircraftProgress = Math.min(1, this.aircraftProgress + dtSeconds / 32);
+      const ax = -460 + this.aircraftProgress * 920;
+      const az = -460 + this.aircraftProgress * 920;
+      const rampOpen = this.aircraftProgress > 0.08;
+      this.renderer.syncAircraft({ x: ax, y: 145, z: az }, Math.PI * 0.25, true, dtSeconds, {
+        rampOpen,
+        gearRetracted: true,
+      });
+      this.audio.setAircraftEngineAudio(
+        this.player.deploymentState === "aircraft" || this.aircraftProgress < 0.95,
+        this.player.deploymentState === "aircraft" ? 0.09 : 0.03,
+      );
 
       if (this.player.deploymentState === "aircraft") {
-        this.player.position = { x: ax, y: 65, z: az };
+        this.player.position = { x: ax, y: 143, z: az };
         if (this.aircraftProgress >= 0.88) {
           this.player.deploymentState = "freefall";
         }
       }
     } else {
-      this.renderer.syncAircraft({ x: 120, y: 68, z: 120 }, Math.PI * 0.25, false);
+      this.renderer.syncAircraft({ x: 640, y: 145, z: 640 }, Math.PI * 0.25, false, dtSeconds);
+      this.audio.setAircraftEngineAudio(false);
     }
 
     // Safe Zone progression & blue-zone damage

@@ -91,6 +91,18 @@ function Minimap({ hud }: { readonly hud: HudSnapshot }): JSX.Element {
           strokeWidth="1.2"
           strokeDasharray="3 3"
         />
+        {hud.deploymentState !== "ground" ? (
+          <line
+            x1={toMapX(-460)}
+            y1={toMapY(-460)}
+            x2={toMapX(460)}
+            y2={toMapY(460)}
+            stroke="#facc15"
+            strokeWidth="1.5"
+            strokeDasharray="4 3"
+            opacity="0.85"
+          />
+        ) : null}
         <g
           transform={`translate(${toMapX(hud.playerX)}, ${toMapY(hud.playerZ)}) rotate(${(hud.playerYaw * 180) / Math.PI})`}
         >

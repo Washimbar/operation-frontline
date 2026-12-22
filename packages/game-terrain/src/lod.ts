@@ -41,4 +41,3 @@ export function getSubdivisionsForLod(
 ): number {
   return config.subdivisionsByLod[lod];
 }
-

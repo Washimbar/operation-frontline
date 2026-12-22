@@ -13,6 +13,8 @@ export class TacticalAudioEngine {
   private muted = false;
   private readonly decodedBuffers = new Map<string, AudioBuffer>();
   private pendingUrls: ExternalAudioMap | null = null;
+  private aircraftOsc: OscillatorNode | null = null;
+  private aircraftGain: GainNode | null = null;
 
   unlock(): void {
     if (typeof window === "undefined") return;
@@ -70,6 +72,47 @@ export class TacticalAudioEngine {
 
   setMuted(muted: boolean): void {
     this.muted = muted;
+    if (muted) {
+      this.setAircraftEngineAudio(false);
+    }
+  }
+
+  setAircraftEngineAudio(active: boolean, volume = 0.08): void {
+    if (!active || this.muted || !this.ctx) {
+      if (this.aircraftOsc) {
+        try {
+          this.aircraftOsc.stop();
+          this.aircraftOsc.disconnect();
+        } catch {
+          // Already stopped
+        }
+        this.aircraftOsc = null;
+      }
+      if (this.aircraftGain) {
+        this.aircraftGain.disconnect();
+        this.aircraftGain = null;
+      }
+      return;
+    }
+
+    if (!this.aircraftOsc) {
+      const osc = this.ctx.createOscillator();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(58, this.ctx.currentTime);
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(190, this.ctx.currentTime);
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(volume, this.ctx.currentTime);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start();
+      this.aircraftOsc = osc;
+      this.aircraftGain = gain;
+    } else if (this.aircraftGain) {
+      this.aircraftGain.gain.setTargetAtTime(volume, this.ctx.currentTime, 0.15);
+    }
   }
 
   isMuted(): boolean {

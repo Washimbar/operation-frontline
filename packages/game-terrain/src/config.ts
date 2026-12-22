@@ -131,4 +131,3 @@ export const SOLSTICE_ISLAND_CONFIG: IslandTerrainConfig = {
   maxElevation: 48,
   plateaus: SOLSTICE_POI_PLATEAUS,
 };
-

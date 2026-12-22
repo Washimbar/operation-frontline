@@ -37,7 +37,7 @@ export class FirstPersonCameraController implements CameraController {
     this.ctx = ctx;
     this.camera = new FreeCamera("fps-camera", new Vector3(0, 1.65, 0), ctx.scene);
     this.camera.minZ = 0.08;
-    this.camera.maxZ = 300;
+    this.camera.maxZ = 1650;
     this.camera.fov = DEFAULT_FOV_RAD;
   }
 
@@ -86,7 +86,7 @@ export class ThirdPersonCameraController implements CameraController {
     this.ctx = ctx;
     this.camera = new FreeCamera("tps-camera", new Vector3(0, 2.2, -3.5), ctx.scene);
     this.camera.minZ = 0.1;
-    this.camera.maxZ = 300;
+    this.camera.maxZ = 1650;
     this.camera.fov = DEFAULT_FOV_RAD;
   }
 
@@ -120,16 +120,17 @@ export class ThirdPersonCameraController implements CameraController {
     const viewYaw = player.yaw + freeLookYaw;
     const lookDir = getLookDirection(viewYaw, player.pitch + recoil);
 
-    // Over-the-right-shoulder pivot (pulls further back when driving a vehicle)
+    // Over-the-right-shoulder pivot (pulls back for vehicles and cinematic C-130 aircraft view)
+    const inAircraft = player.deploymentState === "aircraft";
     const inVehicle = this.ctx.isInVehicle?.() ?? false;
     const rightX = Math.cos(viewYaw);
     const rightZ = -Math.sin(viewYaw);
-    const shoulderOffset = inVehicle ? 0.0 : player.aiming ? 0.58 : 0.72;
-    const followDistance = inVehicle ? 6.8 : player.aiming ? 1.85 : 3.2;
+    const shoulderOffset = inAircraft || inVehicle ? 0.0 : player.aiming ? 0.58 : 0.72;
+    const followDistance = inAircraft ? 38.0 : inVehicle ? 6.8 : player.aiming ? 1.85 : 3.2;
 
     const pivot: Vec3Like = {
       x: eye.x + rightX * shoulderOffset,
-      y: eye.y + (inVehicle ? 1.15 : 0.15),
+      y: eye.y + (inAircraft ? 10.5 : inVehicle ? 1.15 : 0.15),
       z: eye.z + rightZ * shoulderOffset,
     };
 
