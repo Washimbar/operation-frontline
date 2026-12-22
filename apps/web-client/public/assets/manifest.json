@@ -8,6 +8,9 @@
     "lod1": "/assets/aircraft/aircraft-lod1.glb",
     "lod2": "/assets/aircraft/aircraft-lod2.glb"
   },
+  "equipment": {
+    "parachute": "/assets/equipment/parachute-realistic.glb"
+  },
   "weapons": {
     "assault_rifle": "/assets/weapons/rifle-realistic.glb",
     "pistol": "/assets/weapons/pistol-realistic.glb",

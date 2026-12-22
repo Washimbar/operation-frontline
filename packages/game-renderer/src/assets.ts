@@ -27,6 +27,9 @@ export interface GameAssetManifest {
     readonly lod1?: string | null;
     readonly lod2?: string | null;
   };
+  readonly equipment?: {
+    readonly parachute?: string | null;
+  };
   readonly weapons: Partial<Record<WeaponCategory, string | null>>;
   readonly vehicles: Partial<Record<VehicleKind, string | null>>;
   readonly buildings: Partial<Record<ArenaBlock["material"], string | null>>;
@@ -42,6 +45,7 @@ export const EMPTY_ASSET_MANIFEST: GameAssetManifest = {
   version: "0.1.0",
   characters: { soldier: null },
   aircraft: { transport: null, lod1: null, lod2: null },
+  equipment: { parachute: null },
   weapons: { assault_rifle: null, pistol: null, sniper_rifle: null },
   vehicles: { jeep: null, buggy: null },
   buildings: { concrete: null, steel: null, crate: null, sandbag: null },
@@ -57,6 +61,7 @@ export function collectManifestUrls(manifest: GameAssetManifest): string[] {
   };
   add(manifest.characters.soldier);
   add(manifest.aircraft?.transport);
+  add(manifest.equipment?.parachute);
   for (const v of Object.values(manifest.weapons)) add(v);
   for (const v of Object.values(manifest.vehicles)) add(v);
   for (const v of Object.values(manifest.buildings)) add(v);
@@ -73,6 +78,7 @@ export async function fetchAssetManifest(url: string): Promise<GameAssetManifest
       version: raw.version ?? "0.1.0",
       characters: { ...EMPTY_ASSET_MANIFEST.characters, ...raw.characters },
       aircraft: { ...EMPTY_ASSET_MANIFEST.aircraft, ...raw.aircraft },
+      equipment: { ...EMPTY_ASSET_MANIFEST.equipment, ...raw.equipment },
       weapons: { ...EMPTY_ASSET_MANIFEST.weapons, ...raw.weapons },
       vehicles: { ...EMPTY_ASSET_MANIFEST.vehicles, ...raw.vehicles },
       buildings: { ...EMPTY_ASSET_MANIFEST.buildings, ...raw.buildings },

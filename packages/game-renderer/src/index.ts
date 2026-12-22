@@ -241,7 +241,7 @@ export class TacticalArenaRenderer {
   private readonly weaponParts = new Map<WeaponCategory, TransformNode>();
   private readonly safeZoneWall: Mesh;
   private readonly aircraftController: TransportAircraftController;
-  private readonly parachuteMesh: Mesh;
+  private readonly parachuteRoot: TransformNode;
   private oceanBumpTexture: DynamicTexture | null = null;
   private terrainChunkRenderer: TerrainChunkRenderer | null = null;
   private glbPlayerAnim: CharacterAnimationController | null = null;
@@ -344,7 +344,7 @@ export class TacticalArenaRenderer {
 
     this.safeZoneWall = this.buildSafeZoneWall();
     this.aircraftController = new TransportAircraftController(this.scene);
-    this.parachuteMesh = this.buildParachuteCanopy();
+    this.parachuteRoot = this.buildParachuteCanopy();
     this.realismPipeline = createRealismPostProcessing(this.scene, quality);
   }
 
@@ -636,20 +636,117 @@ export class TacticalArenaRenderer {
     return cyl;
   }
 
-  private buildParachuteCanopy(): Mesh {
-    const canopy = MeshBuilder.CreateSphere(
-      "parachute-canopy",
-      { diameterX: 4.2, diameterY: 1.8, diameterZ: 2.6, slice: 0.5 },
-      this.scene,
-    );
-    const mat = new StandardMaterial("parachute-mat", this.scene);
-    mat.diffuseColor = new Color3(0.92, 0.52, 0.14);
-    mat.backFaceCulling = false;
-    canopy.material = mat;
-    canopy.parent = this.playerBodyRoot;
-    canopy.position.set(0, 3.6, 0);
-    canopy.setEnabled(false);
-    return canopy;
+  private buildParachuteCanopy(): TransformNode {
+    const root = new TransformNode("parachute-root", this.scene);
+    root.parent = this.playerBodyRoot;
+    root.position.set(0, 1.45, 0);
+
+    const makeCanopyMat = (name: string, r: number, g: number, b: number): PBRMetallicRoughnessMaterial => {
+      const m = new PBRMetallicRoughnessMaterial(name, this.scene);
+      m.baseColor = new Color3(r, g, b);
+      m.roughness = 0.78;
+      m.metallic = 0.04;
+      m.backFaceCulling = false;
+      return m;
+    };
+
+    // 7-cell steerable tactical ram-air parachute (Indian military tricolor + olive accents)
+    const saffronMat = makeCanopyMat("chute-saffron", 0.96, 0.48, 0.08);
+    const whiteMat = makeCanopyMat("chute-white", 0.92, 0.93, 0.91);
+    const greenMat = makeCanopyMat("chute-green", 0.1, 0.44, 0.16);
+    const intakeMat = makeCanopyMat("chute-intake", 0.08, 0.09, 0.1);
+    const riserMat = makeCanopyMat("chute-riser", 0.18, 0.2, 0.16);
+
+    const cellMats = [greenMat, saffronMat, whiteMat, whiteMat, whiteMat, saffronMat, greenMat];
+    const numCells = 7;
+    const cellWidth = 0.74;
+    const chord = 2.05;
+    const canopyY = 3.55;
+    const lineColor = new Color3(0.22, 0.23, 0.21);
+
+    for (let i = 0; i < numCells; i += 1) {
+      const t = i - (numCells - 1) / 2; // -3..+3
+      const cx = t * cellWidth;
+      const archDrop = (t * t) * 0.075;
+      const bankAngle = -t * 0.11;
+      const cy = canopyY - archDrop;
+
+      // Inflated airfoil ram-air cell
+      const cell = MeshBuilder.CreateCylinder(
+        `chute-cell-${i}`,
+        { diameter: cellWidth * 1.02, height: chord, tessellation: 10 },
+        this.scene,
+      );
+      cell.rotation.set(Math.PI / 2, 0, bankAngle);
+      cell.scaling.set(1.0, 1.0, 0.52);
+      cell.position.set(cx, cy, -0.05);
+      cell.material = cellMats[i] ?? whiteMat;
+      cell.parent = root;
+
+      // Dark leading-edge air intake mouth
+      const mouth = MeshBuilder.CreateBox(
+        `chute-intake-${i}`,
+        { width: cellWidth * 0.82, height: 0.24, depth: 0.06 },
+        this.scene,
+      );
+      mouth.position.set(cx, cy - 0.03, chord * 0.49);
+      mouth.rotation.z = bankAngle;
+      mouth.material = intakeMat;
+      mouth.parent = root;
+
+      // Front & rear suspension lines fanning down to left/right risers
+      const riserX = t < 0 ? -0.26 : 0.26;
+      for (const lz of [0.65, -0.65]) {
+        const cord = MeshBuilder.CreateLines(
+          `chute-line-${i}-${lz > 0 ? "f" : "r"}`,
+          {
+            points: [
+              new Vector3(cx, cy - 0.16, lz),
+              new Vector3(riserX, 0.45, 0),
+            ],
+          },
+          this.scene,
+        );
+        cord.color = lineColor;
+        cord.parent = root;
+      }
+    }
+
+    // Left & right fabric wingtip stabilizers
+    for (const side of [-1, 1]) {
+      const tip = MeshBuilder.CreateBox(
+        `chute-tip-${side > 0 ? "r" : "l"}`,
+        { width: 0.05, height: 0.68, depth: chord * 0.92 },
+        this.scene,
+      );
+      tip.position.set(side * (numCells * cellWidth * 0.5 + 0.04), canopyY - 0.92, -0.05);
+      tip.rotation.z = -side * 0.14;
+      tip.material = greenMat;
+      tip.parent = root;
+
+      // Nylon riser straps + steering brake toggles
+      const riser = MeshBuilder.CreateBox(
+        `chute-riser-${side > 0 ? "r" : "l"}`,
+        { width: 0.06, height: 0.55, depth: 0.04 },
+        this.scene,
+      );
+      riser.position.set(side * 0.24, 0.2, 0);
+      riser.rotation.z = -side * 0.15;
+      riser.material = riserMat;
+      riser.parent = root;
+
+      const toggle = MeshBuilder.CreateBox(
+        `chute-toggle-${side > 0 ? "r" : "l"}`,
+        { width: 0.12, height: 0.05, depth: 0.05 },
+        this.scene,
+      );
+      toggle.position.set(side * 0.3, 0.34, 0.08);
+      toggle.material = saffronMat;
+      toggle.parent = root;
+    }
+
+    root.setEnabled(false);
+    return root;
   }
 
   syncSafeZone(centerX: number, centerZ: number, radius: number, visible = true): void {
@@ -669,7 +766,12 @@ export class TacticalArenaRenderer {
   }
 
   syncParachute(visible: boolean): void {
-    this.parachuteMesh.setEnabled(visible);
+    this.parachuteRoot.setEnabled(visible);
+    if (visible) {
+      const t = performance.now() * 0.0022;
+      this.parachuteRoot.rotation.z = Math.sin(t) * 0.045;
+      this.parachuteRoot.rotation.x = Math.cos(t * 0.8) * 0.025;
+    }
   }
 
   syncLoot(items: readonly WorldLootItem[], timeSeconds: number): void {
@@ -900,6 +1002,27 @@ export class TacticalArenaRenderer {
       );
       if (acInst) {
         this.aircraftController.attachGlb(acInst, this.shadowGenerator);
+      }
+    }
+
+    // 1c. Realistic 9-Cell Ram-Air Parachute GLB
+    const parachuteUrl = manifest.equipment?.parachute;
+    if (parachuteUrl) {
+      const chuteInst = this.assetManager.instantiate(
+        parachuteUrl,
+        "glb-parachute",
+        this.parachuteRoot,
+      );
+      if (chuteInst) {
+        for (const child of this.parachuteRoot.getChildMeshes(true)) {
+          if (!child.name.startsWith("glb-parachute")) {
+            child.setEnabled(false);
+          }
+        }
+        for (const m of chuteInst.getChildMeshes()) {
+          m.receiveShadows = true;
+          this.shadowGenerator?.addShadowCaster(m);
+        }
       }
     }
 

@@ -126,8 +126,11 @@ def make_aircraft_pbr_material(
     panel_grid: int = 8,
     rivets: bool = True,
     oil_streaks: bool = True,
+    camo_rgb: tuple[float, float, float] | None = None,
+    stripe_rgb: tuple[float, float, float] | None = None,
+    tricolor: bool = False,
 ) -> bpy.types.Material:
-    """Create a weathered military-aircraft PBR material with panel lines, rivets, and oil streaks."""
+    """Create a weathered military-aircraft PBR material with camo, tactical stripes, panel lines, and rivets."""
     mat = bpy.data.materials.new(name)
     if bpy.app.version < (5, 0, 0):
         mat.use_nodes = True
@@ -155,10 +158,38 @@ def make_aircraft_pbr_material(
         col_n = _fbm(TEX_SIZE, seed + 55, octaves=3)
         streak_mask = np.clip((col_n - 0.58) * 2.2, 0.0, 1.0) * (1.0 - np.linspace(0, 1, TEX_SIZE, dtype=np.float32)[:, None] * 0.5)
 
+    camo_mask = np.zeros((TEX_SIZE, TEX_SIZE), dtype=np.float32)
+    if camo_rgb is not None:
+        camo_n = _fbm(TEX_SIZE, seed + 199, octaves=3)
+        camo_mask = np.clip((camo_n - 0.47) * 9.0, 0.0, 1.0)
+
+    stripe_mask = np.zeros((TEX_SIZE, TEX_SIZE), dtype=np.float32)
+    if stripe_rgb is not None:
+        y_norm = np.linspace(0.0, 1.0, TEX_SIZE, dtype=np.float32)[:, None]
+        stripe_mask = (((y_norm > 0.42) & (y_norm < 0.50)) | ((y_norm > 0.54) & (y_norm < 0.58))).astype(np.float32)
+        stripe_mask = np.broadcast_to(stripe_mask, (TEX_SIZE, TEX_SIZE)).copy()
+
     albedo = np.ones((TEX_SIZE, TEX_SIZE, 4), dtype=np.float32)
-    delta = (n - 0.5) * 0.09 - seam_2d * 0.08 - streak_mask * 0.09
+    delta = (n - 0.5) * 0.07 - seam_2d * 0.08 - streak_mask * 0.07
+    y_norm_2d = np.broadcast_to(np.linspace(0.0, 1.0, TEX_SIZE, dtype=np.float32)[:, None], (TEX_SIZE, TEX_SIZE))
+    saffron_band = ((y_norm_2d > 0.36) & (y_norm_2d <= 0.44)).astype(np.float32) if tricolor else None
+    white_band = ((y_norm_2d > 0.44) & (y_norm_2d <= 0.52)).astype(np.float32) if tricolor else None
+    green_band = ((y_norm_2d > 0.52) & (y_norm_2d <= 0.60)).astype(np.float32) if tricolor else None
+    saffron_rgb = (0.98, 0.48, 0.08)
+    pure_white_rgb = (0.96, 0.96, 0.96)
+    india_green_rgb = (0.07, 0.46, 0.14)
+
     for ch in range(3):
-        albedo[..., ch] = np.clip(base_rgb[ch] + delta, 0.02, 0.96)
+        col = base_rgb[ch]
+        if camo_rgb is not None:
+            col = col * (1.0 - camo_mask) + camo_rgb[ch] * camo_mask
+        if stripe_rgb is not None:
+            col = col * (1.0 - stripe_mask) + stripe_rgb[ch] * stripe_mask
+        if tricolor and saffron_band is not None and white_band is not None and green_band is not None:
+            col = col * (1.0 - saffron_band) + saffron_rgb[ch] * saffron_band
+            col = col * (1.0 - white_band) + pure_white_rgb[ch] * white_band
+            col = col * (1.0 - green_band) + india_green_rgb[ch] * green_band
+        albedo[..., ch] = np.clip(col + delta, 0.02, 0.98)
 
     orm = np.ones((TEX_SIZE, TEX_SIZE, 4), dtype=np.float32)
     orm[..., 0] = np.clip(0.88 - seam_2d * 0.35 - streak_mask * 0.15, 0.35, 1.0)
@@ -520,7 +551,7 @@ def build_wings_and_tail(
         if side < 0:
             h_rings = list(reversed(h_rings))
         loft_rings(tail_bm, h_rings, cap_start=True, cap_end=True)
-    objs.append(finish_mesh(tail_bm, "Aircraft_Tail", mats["hull_grey"], col, root, smooth=True))
+    objs.append(finish_mesh(tail_bm, "Aircraft_Tail", mats["tail_livery"], col, root, smooth=True))
 
     return objs
 
@@ -575,7 +606,7 @@ def build_engines_and_propellers(
         objs.append(finish_mesh(blur_bm, f"PropBlur_{tag}", mats["prop_blur"], col, prop_pivot))
         objs.append(prop_pivot)
 
-    objs.append(finish_mesh(nacelle_bm, "Aircraft_EngineNacelles", mats["hull_grey"], col, root))
+    objs.append(finish_mesh(nacelle_bm, "Aircraft_EngineNacelles", mats["nacelle_accent"], col, root))
     objs.append(finish_mesh(exhaust_bm, "Aircraft_EngineExhausts", mats["metal_dark"], col, root))
     return objs
 
@@ -732,15 +763,67 @@ def main() -> int:
     col = ensure_collection("Military_Transport_Aircraft")
 
     mats = {
-        "hull_grey": make_aircraft_pbr_material("Mat_Aircraft_HullGrey", (0.31, 0.34, 0.36), 0.62, 0.28, seed=701, panel_grid=8, rivets=True, oil_streaks=True),
-        "radome_dark": make_aircraft_pbr_material("Mat_Aircraft_Radome", (0.11, 0.12, 0.13), 0.56, 0.14, seed=702, panel_grid=4, rivets=False, oil_streaks=False),
+        "hull_grey": make_aircraft_pbr_material(
+            "Mat_Aircraft_WhiteIAF",
+            (0.86, 0.88, 0.87),
+            0.48,
+            0.22,
+            seed=701,
+            panel_grid=8,
+            rivets=True,
+            oil_streaks=True,
+            camo_rgb=(0.76, 0.80, 0.75),
+        ),
+        "tail_livery": make_aircraft_pbr_material(
+            "Mat_Aircraft_TailTricolor",
+            (0.86, 0.88, 0.87),
+            0.46,
+            0.22,
+            seed=706,
+            panel_grid=6,
+            rivets=True,
+            oil_streaks=False,
+            tricolor=True,
+        ),
+        "nacelle_accent": make_aircraft_pbr_material(
+            "Mat_Aircraft_NacelleIndianMil",
+            (0.16, 0.30, 0.16),
+            0.52,
+            0.34,
+            seed=707,
+            panel_grid=6,
+            rivets=True,
+            oil_streaks=True,
+            stripe_rgb=(0.98, 0.48, 0.08),
+        ),
+        "radome_dark": make_aircraft_pbr_material(
+            "Mat_Aircraft_Radome",
+            (0.11, 0.12, 0.13),
+            0.56,
+            0.14,
+            seed=702,
+            panel_grid=4,
+            rivets=False,
+            oil_streaks=False,
+            stripe_rgb=(0.98, 0.48, 0.08),
+        ),
         "metal_dark": make_aircraft_pbr_material("Mat_Aircraft_MetalDark", (0.18, 0.19, 0.21), 0.42, 0.82, seed=703, panel_grid=6, rivets=True, oil_streaks=True),
-        "cargo_metal": make_aircraft_pbr_material("Mat_Aircraft_CargoMetal", (0.28, 0.30, 0.29), 0.54, 0.65, seed=704, panel_grid=10, rivets=True, oil_streaks=True),
+        "cargo_metal": make_aircraft_pbr_material("Mat_Aircraft_CargoMetal", (0.20, 0.30, 0.19), 0.54, 0.58, seed=704, panel_grid=10, rivets=True, oil_streaks=True),
         "interior_dark": make_base_material("Mat_Aircraft_CockpitDark", (0.12, 0.13, 0.14, 1.0), 0.72, 0.18),
-        "prop_dark": make_base_material("Mat_Aircraft_Propeller", (0.09, 0.09, 0.10, 1.0), 0.48, 0.35),
-        "prop_blur": make_base_material("Mat_Aircraft_PropBlur", (0.14, 0.15, 0.16, 1.0), 0.40, 0.05, alpha=0.22),
+        "prop_dark": make_aircraft_pbr_material(
+            "Mat_Aircraft_Propeller",
+            (0.08, 0.08, 0.09),
+            0.46,
+            0.35,
+            seed=708,
+            panel_grid=4,
+            rivets=False,
+            oil_streaks=False,
+            stripe_rgb=(0.98, 0.48, 0.08),
+        ),
+        "prop_blur": make_base_material("Mat_Aircraft_PropBlur", (0.85, 0.86, 0.84, 1.0), 0.40, 0.05, alpha=0.22),
         "tire_rubber": make_aircraft_pbr_material("Mat_Aircraft_TireRubber", (0.07, 0.07, 0.08), 0.90, 0.02, seed=705, panel_grid=12, rivets=False, oil_streaks=False),
-        "glass": make_base_material("Mat_Aircraft_Glass", (0.06, 0.11, 0.16, 1.0), 0.10, 0.12, alpha=0.62),
+        "glass": make_base_material("Mat_Aircraft_Glass", (0.08, 0.18, 0.26, 1.0), 0.08, 0.18, alpha=0.64),
         "nav_red": make_base_material("Mat_Aircraft_NavRed", (0.95, 0.12, 0.10, 1.0), 0.2, 0.0, emission=(1.0, 0.12, 0.08)),
         "nav_green": make_base_material("Mat_Aircraft_NavGreen", (0.10, 0.95, 0.22, 1.0), 0.2, 0.0, emission=(0.10, 1.0, 0.20)),
     }
