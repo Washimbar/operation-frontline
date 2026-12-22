@@ -1205,7 +1205,14 @@ export class GameClient {
       );
       this.renderer.syncLoot(this.lootItems, this.elapsedSeconds);
       this.renderer.syncVehicles(this.vehicles);
-      this.renderer.syncParachute(this.player.deploymentState === "parachuting");
+      this.renderer.syncParachute(this.player.deploymentState === "parachuting", {
+        phase: this.player.parachute.phase,
+        inflation: this.player.parachute.inflation,
+        bankRad: this.player.parachute.bankRad,
+        pitchRad: this.player.parachute.pitchRad,
+        timeSeconds: this.elapsedSeconds,
+      });
+      this.audio.syncParachuteAudio(this.player.parachute.phase);
       this.renderer.stepEffects(dtSeconds);
       this.cameraManager.update(dtSeconds);
 

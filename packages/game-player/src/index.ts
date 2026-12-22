@@ -2,6 +2,26 @@ import type { MovementConfig } from "@frontline/game-config";
 import { type Aabb, moveKinematicCapsule } from "@frontline/game-physics";
 import type { PlayerId, TeamId, Vec3Like } from "@frontline/shared-types";
 
+import { stepParachutePhysics } from "./parachute/ParachutePhysics.js";
+import {
+  type ParachuteFlightState,
+  createInitialParachuteState,
+} from "./parachute/ParachuteState.js";
+
+export {
+  DEFAULT_PARACHUTE_PHYSICS_CONFIG,
+  type ParachuteFlightState,
+  type ParachutePhase,
+  type ParachutePhysicsConfig,
+  type ParachuteWind,
+  createInitialParachuteState,
+} from "./parachute/ParachuteState.js";
+export {
+  type ParachuteStepInput,
+  type ParachuteStepResult,
+  stepParachutePhysics,
+} from "./parachute/ParachutePhysics.js";
+
 export type DeploymentState = "aircraft" | "freefall" | "parachuting" | "ground";
 
 export interface PlayerInputCommand {
@@ -32,6 +52,7 @@ export interface PlayerState {
   sprinting: boolean;
   aiming: boolean;
   deploymentState: DeploymentState;
+  parachute: ParachuteFlightState;
   health: number;
   readonly maxHealth: number;
   armor: number;
@@ -60,6 +81,7 @@ export function createPlayerState(
     sprinting: false,
     aiming: false,
     deploymentState: "ground",
+    parachute: createInitialParachuteState(),
     health: 100,
     maxHealth: 100,
     armor: 50,
@@ -106,37 +128,26 @@ export function stepPlayerMovement(
     return;
   }
 
-  // Freefall & Parachute air-steering descent
+  // Freefall & Parachute aerodynamic simulation
   if (state.deploymentState === "freefall" || state.deploymentState === "parachuting") {
-    const groundY = getGroundY(state.position.x, state.position.z);
-    const altitude = state.position.y - groundY;
-    if (state.deploymentState === "freefall" && altitude <= 26) {
-      state.deploymentState = "parachuting";
-    }
-    const isChute = state.deploymentState === "parachuting";
-    const fallSpeed = isChute ? 8.5 : 22;
-    const steerSpeed = isChute ? 11.5 : 14;
-    const forwardX = Math.sin(state.yaw);
-    const forwardZ = Math.cos(state.yaw);
-    const rightX = Math.cos(state.yaw);
-    const rightZ = -Math.sin(state.yaw);
-    const ix = Math.max(-1, Math.min(1, input.moveX));
-    const iz = Math.max(-1, Math.min(1, input.moveZ));
-    const nx = state.position.x + (forwardX * iz + rightX * ix) * steerSpeed * dtSeconds;
-    const nz = state.position.z + (forwardZ * iz + rightZ * ix) * steerSpeed * dtSeconds;
-    const ny = state.position.y - fallSpeed * dtSeconds;
-    const nextGround = getGroundY(nx, nz);
-
-    if (ny <= nextGround) {
-      state.position = { x: nx, y: nextGround, z: nz };
-      state.velocity = { x: 0, y: 0, z: 0 };
-      state.grounded = true;
-      state.deploymentState = "ground";
-    } else {
-      state.position = { x: nx, y: ny, z: nz };
-      state.velocity = { x: 0, y: -fallSpeed, z: 0 };
-      state.grounded = false;
-    }
+    const res = stepParachutePhysics(
+      state.position,
+      state.velocity,
+      state.parachute,
+      {
+        moveX: input.moveX,
+        moveZ: input.moveZ,
+        yaw: state.yaw,
+        deployRequested: input.jump && state.deploymentState === "freefall",
+        dive: input.sprint,
+      },
+      dtSeconds,
+      getGroundY,
+    );
+    state.position = res.position;
+    state.velocity = res.velocity;
+    state.grounded = res.grounded;
+    state.deploymentState = res.deploymentState;
     return;
   }
 

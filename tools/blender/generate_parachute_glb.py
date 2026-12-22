@@ -228,6 +228,25 @@ def main() -> int:
     root = bpy.data.objects.new("Parachute_Realistic_Root", None)
     col.objects.link(root)
 
+    canopy_root = bpy.data.objects.new("Canopy_Root", None)
+    canopy_root.parent = root
+    col.objects.link(canopy_root)
+
+    slider_node = bpy.data.objects.new("Slider_Node", None)
+    slider_node.location = Vector((0.0, 0.0, 1.65))
+    slider_node.parent = root
+    col.objects.link(slider_node)
+
+    pilot_node = bpy.data.objects.new("PilotChute_Node", None)
+    pilot_node.location = Vector((0.0, 1.45, 4.45))
+    pilot_node.parent = root
+    col.objects.link(pilot_node)
+
+    bag_node = bpy.data.objects.new("DeployBag_Node", None)
+    bag_node.location = Vector((0.0, 0.85, 3.85))
+    bag_node.parent = root
+    col.objects.link(bag_node)
+
     num_cells = 9
     total_span = 5.8
     span_half = total_span * 0.5
@@ -240,9 +259,12 @@ def main() -> int:
     bm_saffron = bmesh.new()
     bm_white = bmesh.new()
     bm_dark = bmesh.new()
+    bm_slider = bmesh.new()
     bm_cords = bmesh.new()
     bm_risers = bmesh.new()
     bm_steel = bmesh.new()
+    bm_pilot = bmesh.new()
+    bm_bag = bmesh.new()
 
     color_buckets = [bm_green, bm_green, bm_saffron, bm_white, bm_white, bm_white, bm_saffron, bm_green, bm_green]
 
@@ -277,11 +299,18 @@ def main() -> int:
             add_tube(bm_cords, top_pt, mid_pt, 0.0085, 6)
             add_tube(bm_cords, mid_pt, bot_pt, 0.011, 6)
 
-    # Rectangular fabric slider + 4 stainless grommets
-    add_box(bm_dark, Vector((0.0, 0.0, slider_z)), (0.74, 0.42, 0.025), bevel=0.006)
+    # Rectangular fabric slider (local to Slider_Node) + 4 stainless grommets
+    add_box(bm_slider, Vector((0.0, 0.0, 0.0)), (0.74, 0.42, 0.025), bevel=0.006)
     for gx in (-0.34, 0.34):
         for gy in (-0.18, 0.18):
             add_box(bm_steel, Vector((gx, gy, slider_z)), (0.055, 0.055, 0.035), bevel=0.008)
+
+    # Pilot chute (mini octagonal drogue trailing behind canopy) + bridle line
+    bmesh.ops.create_icosphere(bm_pilot, subdivisions=2, radius=0.42, matrix=Matrix.Diagonal((1.0, 1.0, 0.52, 1.0)))
+    add_tube(bm_pilot, Vector((0.0, -0.60, -0.50)), Vector((0.0, 0.0, 0.0)), 0.012, 6)
+
+    # Deployment bag (compact tactical canvas D-bag)
+    add_box(bm_bag, Vector((0.0, 0.0, 0.0)), (0.44, 0.30, 0.36), bevel=0.04)
 
     # Dual nylon risers, metallic 3-ring release buckles, steering toggles, & harness pack
     for side in (-1.0, 1.0):
@@ -292,13 +321,20 @@ def main() -> int:
 
     objs = [
         root,
-        finish_mesh(bm_green, "Chute_Canopy_Green", mat_green, col, root),
-        finish_mesh(bm_saffron, "Chute_Canopy_Saffron", mat_saffron, col, root),
-        finish_mesh(bm_white, "Chute_Canopy_White", mat_white, col, root),
-        finish_mesh(bm_dark, "Chute_Intakes_Slider", mat_dark, col, root),
-        finish_mesh(bm_cords, "Chute_SuspensionLines", mat_cord, col, root),
+        canopy_root,
+        slider_node,
+        pilot_node,
+        bag_node,
+        finish_mesh(bm_green, "Chute_Canopy_Green", mat_green, col, canopy_root),
+        finish_mesh(bm_saffron, "Chute_Canopy_Saffron", mat_saffron, col, canopy_root),
+        finish_mesh(bm_white, "Chute_Canopy_White", mat_white, col, canopy_root),
+        finish_mesh(bm_dark, "Chute_Intakes", mat_dark, col, canopy_root),
+        finish_mesh(bm_slider, "Chute_Slider", mat_dark, col, slider_node),
+        finish_mesh(bm_cords, "Chute_SuspensionLines", mat_cord, col, canopy_root),
         finish_mesh(bm_risers, "Chute_Risers_Pack", mat_riser, col, root),
         finish_mesh(bm_steel, "Chute_Hardware", mat_steel, col, root),
+        finish_mesh(bm_pilot, "Chute_PilotDrogue", mat_saffron, col, pilot_node),
+        finish_mesh(bm_bag, "Chute_DeployBag", mat_riser, col, bag_node),
     ]
 
     OUT_GLB.parent.mkdir(parents=True, exist_ok=True)

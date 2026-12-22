@@ -1,5 +1,9 @@
 import type { WeaponCategory } from "@frontline/shared-types";
 
+import { ParachuteAudioController } from "./ParachuteAudio.js";
+
+export { ParachuteAudioController } from "./ParachuteAudio.js";
+
 export interface ExternalAudioMap {
   readonly assault_rifle?: string | null;
   readonly pistol?: string | null;
@@ -15,6 +19,7 @@ export class TacticalAudioEngine {
   private pendingUrls: ExternalAudioMap | null = null;
   private aircraftOsc: OscillatorNode | null = null;
   private aircraftGain: GainNode | null = null;
+  private readonly parachuteAudio = new ParachuteAudioController();
 
   unlock(): void {
     if (typeof window === "undefined") return;
@@ -74,7 +79,12 @@ export class TacticalAudioEngine {
     this.muted = muted;
     if (muted) {
       this.setAircraftEngineAudio(false);
+      this.parachuteAudio.stopWind();
     }
+  }
+
+  syncParachuteAudio(phase: string): void {
+    this.parachuteAudio.syncFlightWind(this.ctx, this.muted, phase);
   }
 
   setAircraftEngineAudio(active: boolean, volume = 0.08): void {

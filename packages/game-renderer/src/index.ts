@@ -68,6 +68,7 @@ import {
   TransportAircraftController,
 } from "./aircraft/TransportAircraftController.js";
 import { TerrainChunkRenderer } from "./environment/TerrainChunkRenderer.js";
+import { ParachuteController, type ParachuteVisualState } from "./parachute/ParachuteController.js";
 import {
   createAtmosphericSkyDome,
   createOceanWaterMaterial,
@@ -93,11 +94,13 @@ export {
   SKELETON_VERSION,
   TerrainChunkRenderer,
   TransportAircraftController,
+  ParachuteController,
   WEAPON_MOUNT_SOCKETS,
   collectManifestUrls,
   fetchAssetManifest,
   validateSkeleton,
   type AircraftFlightOptions,
+  type ParachuteVisualState,
   type AssetLoadProgress,
   type AudioAssetManifest,
   type CharacterAppearanceConfig,
@@ -242,6 +245,7 @@ export class TacticalArenaRenderer {
   private readonly safeZoneWall: Mesh;
   private readonly aircraftController: TransportAircraftController;
   private readonly parachuteRoot: TransformNode;
+  private readonly parachuteController: ParachuteController;
   private oceanBumpTexture: DynamicTexture | null = null;
   private terrainChunkRenderer: TerrainChunkRenderer | null = null;
   private glbPlayerAnim: CharacterAnimationController | null = null;
@@ -345,6 +349,7 @@ export class TacticalArenaRenderer {
     this.safeZoneWall = this.buildSafeZoneWall();
     this.aircraftController = new TransportAircraftController(this.scene);
     this.parachuteRoot = this.buildParachuteCanopy();
+    this.parachuteController = new ParachuteController(this.parachuteRoot);
     this.realismPipeline = createRealismPostProcessing(this.scene, quality);
   }
 
@@ -641,7 +646,12 @@ export class TacticalArenaRenderer {
     root.parent = this.playerBodyRoot;
     root.position.set(0, 1.45, 0);
 
-    const makeCanopyMat = (name: string, r: number, g: number, b: number): PBRMetallicRoughnessMaterial => {
+    const makeCanopyMat = (
+      name: string,
+      r: number,
+      g: number,
+      b: number,
+    ): PBRMetallicRoughnessMaterial => {
       const m = new PBRMetallicRoughnessMaterial(name, this.scene);
       m.baseColor = new Color3(r, g, b);
       m.roughness = 0.78;
@@ -667,7 +677,7 @@ export class TacticalArenaRenderer {
     for (let i = 0; i < numCells; i += 1) {
       const t = i - (numCells - 1) / 2; // -3..+3
       const cx = t * cellWidth;
-      const archDrop = (t * t) * 0.075;
+      const archDrop = t * t * 0.075;
       const bankAngle = -t * 0.11;
       const cy = canopyY - archDrop;
 
@@ -700,10 +710,7 @@ export class TacticalArenaRenderer {
         const cord = MeshBuilder.CreateLines(
           `chute-line-${i}-${lz > 0 ? "f" : "r"}`,
           {
-            points: [
-              new Vector3(cx, cy - 0.16, lz),
-              new Vector3(riserX, 0.45, 0),
-            ],
+            points: [new Vector3(cx, cy - 0.16, lz), new Vector3(riserX, 0.45, 0)],
           },
           this.scene,
         );
@@ -765,7 +772,11 @@ export class TacticalArenaRenderer {
     this.aircraftController.sync(position, yaw, visible, dtSeconds, options);
   }
 
-  syncParachute(visible: boolean): void {
+  syncParachute(visible: boolean, visualState?: ParachuteVisualState): void {
+    if (visualState) {
+      this.parachuteController.update(visualState);
+      return;
+    }
     this.parachuteRoot.setEnabled(visible);
     if (visible) {
       const t = performance.now() * 0.0022;
@@ -1014,6 +1025,7 @@ export class TacticalArenaRenderer {
         this.parachuteRoot,
       );
       if (chuteInst) {
+        this.parachuteController.bindGlbHierarchy(chuteInst);
         for (const child of this.parachuteRoot.getChildMeshes(true)) {
           if (!child.name.startsWith("glb-parachute")) {
             child.setEnabled(false);

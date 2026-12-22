@@ -120,17 +120,27 @@ export class ThirdPersonCameraController implements CameraController {
     const viewYaw = player.yaw + freeLookYaw;
     const lookDir = getLookDirection(viewYaw, player.pitch + recoil);
 
-    // Over-the-right-shoulder pivot (pulls back for vehicles and cinematic C-130 aircraft view)
+    // Over-the-right-shoulder pivot (pulls back for vehicles, parachute canopy, and C-130 aircraft)
     const inAircraft = player.deploymentState === "aircraft";
+    const inParachute = player.deploymentState === "parachuting";
     const inVehicle = this.ctx.isInVehicle?.() ?? false;
     const rightX = Math.cos(viewYaw);
     const rightZ = -Math.sin(viewYaw);
-    const shoulderOffset = inAircraft || inVehicle ? 0.0 : player.aiming ? 0.58 : 0.72;
-    const followDistance = inAircraft ? 38.0 : inVehicle ? 6.8 : player.aiming ? 1.85 : 3.2;
+    const shoulderOffset =
+      inAircraft || inParachute || inVehicle ? 0.0 : player.aiming ? 0.58 : 0.72;
+    const followDistance = inAircraft
+      ? 38.0
+      : inParachute
+        ? 7.4
+        : inVehicle
+          ? 6.8
+          : player.aiming
+            ? 1.85
+            : 3.2;
 
     const pivot: Vec3Like = {
       x: eye.x + rightX * shoulderOffset,
-      y: eye.y + (inAircraft ? 10.5 : inVehicle ? 1.15 : 0.15),
+      y: eye.y + (inAircraft ? 10.5 : inParachute ? 1.65 : inVehicle ? 1.15 : 0.15),
       z: eye.z + rightZ * shoulderOffset,
     };
 
