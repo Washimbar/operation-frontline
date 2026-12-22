@@ -98,6 +98,7 @@ export function resolveAirdropStage(
   parachutePhase: ParachutePhase,
   aircraftProgress: number,
   route: AircraftRouteConfig = DEFAULT_SOLSTICE_AIRCRAFT_ROUTE,
+  jumpExitTimerSeconds = 0,
 ): AirdropStage {
   if (deploymentState === "ground") {
     return "Landed";
@@ -109,7 +110,7 @@ export function resolveAirdropStage(
     return "ReadyToJump";
   }
   if (deploymentState === "freefall") {
-    return "Freefall";
+    return jumpExitTimerSeconds > 0 ? "Jumping" : "Freefall";
   }
   switch (parachutePhase) {
     case "DEPLOYING":

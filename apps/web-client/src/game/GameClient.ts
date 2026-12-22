@@ -225,6 +225,7 @@ export class GameClient {
   private proneToggle = false;
   private elapsedSeconds = 0;
   private aircraftProgress = 0;
+  private jumpExitTimer = 0;
   private zoneDamageAccum = 0;
 
   private readonly keys = new Set<string>();
@@ -1225,6 +1226,8 @@ export class GameClient {
         this.player.deploymentState,
         this.player.parachute.phase,
         this.aircraftProgress,
+        DEFAULT_SOLSTICE_AIRCRAFT_ROUTE,
+        this.jumpExitTimer,
       );
       this.audio.syncAirdropAudio(
         airdropStage,
@@ -1322,6 +1325,9 @@ export class GameClient {
     }
     if (this.damageFlash > 0) {
       this.damageFlash = Math.max(0, this.damageFlash - dtSeconds * 2.4);
+    }
+    if (this.jumpExitTimer > 0) {
+      this.jumpExitTimer = Math.max(0, this.jumpExitTimer - dtSeconds);
     }
 
     if (this.onlineMode) {
@@ -1605,6 +1611,7 @@ export class GameClient {
     this.player.deploymentState = "freefall";
     this.player.parachute.phase = "FREEFALL";
     this.player.grounded = false;
+    this.jumpExitTimer = 0.45;
   }
 
   private getAliveBotsCount(): number {
@@ -1750,6 +1757,8 @@ export class GameClient {
         this.player.deploymentState,
         this.player.parachute.phase,
         this.aircraftProgress,
+        DEFAULT_SOLSTICE_AIRCRAFT_ROUTE,
+        this.jumpExitTimer,
       ),
       altitudeMeters: Math.max(0, Math.round(this.player.position.y - groundY)),
       verticalSpeedMps: Math.round(Math.abs(this.player.velocity.y)),

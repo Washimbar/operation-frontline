@@ -94,7 +94,7 @@ export class AirdropAudioController {
     }
 
     if (
-      stage === "Freefall" &&
+      (stage === "Jumping" || stage === "Freefall") &&
       (this.lastStage === "ReadyToJump" ||
         this.lastStage === "RampOpening" ||
         this.lastStage === "AircraftFlying")

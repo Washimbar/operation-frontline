@@ -34,8 +34,12 @@ describe("AirdropState & AircraftRoute", () => {
     expect(exit.y).toBeLessThan(pose.position.y);
 
     expect(resolveAirdropStage("aircraft", "AIRCRAFT", 0.01)).toBe("AircraftBoarding");
+    expect(resolveAirdropStage("aircraft", "AIRCRAFT", 0.03)).toBe("AircraftFlying");
     expect(resolveAirdropStage("aircraft", "AIRCRAFT", 0.06)).toBe("RampOpening");
     expect(resolveAirdropStage("aircraft", "AIRCRAFT", 0.25)).toBe("ReadyToJump");
+    expect(
+      resolveAirdropStage("freefall", "FREEFALL", 0.28, DEFAULT_SOLSTICE_AIRCRAFT_ROUTE, 0.35),
+    ).toBe("Jumping");
     expect(resolveAirdropStage("freefall", "FREEFALL", 0.3)).toBe("Freefall");
     expect(resolveAirdropStage("parachuting", "DEPLOYING", 0.35)).toBe("ParachuteDeploying");
     expect(resolveAirdropStage("parachuting", "INFLATING", 0.4)).toBe("ParachuteInflating");
