@@ -23,11 +23,18 @@ import {
   tryUseMedkit,
 } from "@frontline/game-inventory";
 import {
+  type LootKind,
   type WorldLootItem,
   findNearestLoot,
   spawnWorldLoot,
   tryCollectLoot,
 } from "@frontline/game-loot";
+import {
+  ClientPredictor,
+  MultiplayerClient,
+  RemotePlayerInterpolator,
+  type RoomStateView,
+} from "@frontline/game-network";
 import { raycastWorld } from "@frontline/game-physics";
 import {
   type DeploymentState,
@@ -153,6 +160,13 @@ export interface HudSnapshot {
   readonly damageFlash: number;
   readonly fps: number;
   readonly killFeed: readonly KillFeedItem[];
+  readonly onlineMode: boolean;
+  readonly onlineStatus: "offline" | "connecting" | "connected" | "error";
+  readonly onlineError: string | null;
+  readonly onlineRoomId: string | null;
+  readonly onlinePlayerName: string;
+  readonly onlineWinnerName: string | null;
+  readonly pingMs: number;
 }
 
 const RIVAL_NAMES = [
@@ -228,6 +242,20 @@ export class GameClient {
   private snapshot: HudSnapshot;
   private readonly listeners = new Set<() => void>();
 
+  private readonly networkClient = new MultiplayerClient();
+  private readonly predictor = new ClientPredictor();
+  private readonly interpolator = new RemotePlayerInterpolator(100);
+  private onlineMode = false;
+  private onlineStatus: HudSnapshot["onlineStatus"] = "offline";
+  private onlineError: string | null = null;
+  private onlineRoomId: string | null = null;
+  private onlineSessionId: string | null = null;
+  private onlinePlayerName = "Operator";
+  private onlineWinnerName: string | null = null;
+  private onlineSafeZone: SafeZoneSnapshot | null = null;
+  private onlineAliveCount = 0;
+  private onlineTotalCount = 0;
+
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     this.touchControlsEnabled =
@@ -299,8 +327,249 @@ export class GameClient {
 
   getSnapshot = (): HudSnapshot => this.snapshot;
 
+  async connectOnline(
+    serverUrl: string,
+    playerName: string,
+    options?: {
+      readonly token?: string;
+      readonly mode?: "battle_royale" | "tdm";
+      readonly fillBots?: number;
+      readonly roomName?: string;
+    },
+  ): Promise<boolean> {
+    this.audio.unlock();
+    this.onlinePlayerName = playerName.trim() || "Operator";
+    this.onlineStatus = "connecting";
+    this.onlineError = null;
+    this.onlineWinnerName = null;
+    this.emitSnapshot();
+
+    try {
+      const joinOpts = {
+        name: this.onlinePlayerName,
+        mode: options?.mode ?? "battle_royale",
+        fillBots: options?.fillBots ?? 6,
+        ...(options?.token ? { token: options.token } : {}),
+      };
+
+      const sessionId = await this.networkClient.connect(
+        serverUrl,
+        joinOpts,
+        {
+          onStateChange: (state) => {
+            this.handleOnlineState(state);
+          },
+          onShotResult: (evt) => {
+            this.renderer.spawnTracer(
+              evt.origin,
+              evt.endPoint,
+              evt.shooterId !== this.onlineSessionId,
+            );
+            if (evt.shooterId !== this.onlineSessionId) {
+              const dist = vec3Distance(this.player.position, evt.origin);
+              if (dist < 75) {
+                this.audio.playShot(evt.weaponCategory);
+              }
+            }
+            if (evt.shooterId === this.onlineSessionId && evt.hitTargetId) {
+              this.shotsHit += 1;
+              this.hitMarkerKind = evt.killed ? "kill" : "hit";
+              this.hitMarkerTimer = evt.killed ? 0.25 : 0.14;
+              this.audio.playHitMarker(evt.killed, evt.headshot);
+              this.emitSnapshot();
+            }
+          },
+          onDamageTaken: (evt) => {
+            if (evt.victimId === this.onlineSessionId) {
+              this.damageFlash = Math.min(1, Math.max(this.damageFlash, 0.78));
+              this.emitSnapshot();
+            }
+          },
+          onKillEvent: (evt) => {
+            const killer = evt.killerId === this.onlineSessionId ? "You" : evt.killerName;
+            const victim = evt.victimId === this.onlineSessionId ? "You" : evt.victimName;
+            this.pushKillFeed(killer, victim, evt.weaponName, evt.headshot);
+            this.emitSnapshot();
+          },
+          onMatchEvent: (evt) => {
+            if (evt.type === "reset") {
+              this.onlineWinnerName = null;
+              this.predictor.reset();
+              this.emitSnapshot();
+            }
+          },
+          onDisconnected: () => {
+            if (!this.onlineMode) return;
+            this.onlineMode = false;
+            this.onlineStatus = "offline";
+            this.onlineRoomId = null;
+            this.onlineSessionId = null;
+            this.onlineSafeZone = null;
+            this.interpolator.clear();
+            this.predictor.reset();
+            this.phase = "menu";
+            if (document.pointerLockElement === this.canvas) {
+              document.exitPointerLock();
+            }
+            this.emitSnapshot();
+          },
+        },
+        options?.roomName ?? "battle_royale",
+      );
+
+      this.onlineMode = true;
+      this.onlineStatus = "connected";
+      this.onlineSessionId = sessionId;
+      this.activeVehicle = null;
+      this.predictor.reset();
+      this.interpolator.clear();
+      this.crouchToggle = false;
+      this.proneToggle = false;
+      this.backpackOpen = false;
+      this.player.deploymentState = "ground";
+      this.player.alive = true;
+      this.aircraftProgress = 1;
+      this.kills = 0;
+      this.shotsFired = 0;
+      this.shotsHit = 0;
+      this.killFeed = [];
+      this.phase = "playing";
+      this.renderer.setPlayerBodyVisible(this.cameraManager.getMode() === "tps");
+      if (!this.touchControlsEnabled) {
+        this.requestPointerLockSafe();
+      }
+      this.emitSnapshot();
+      return true;
+    } catch (err: unknown) {
+      this.onlineMode = false;
+      this.onlineStatus = "error";
+      this.onlineError = err instanceof Error ? err.message : "Failed to connect to game server";
+      this.emitSnapshot();
+      return false;
+    }
+  }
+
+  async disconnectOnline(): Promise<void> {
+    this.onlineMode = false;
+    this.onlineStatus = "offline";
+    this.onlineError = null;
+    this.onlineRoomId = null;
+    this.onlineSessionId = null;
+    this.onlineSafeZone = null;
+    this.onlineWinnerName = null;
+    this.interpolator.clear();
+    this.predictor.reset();
+    await this.networkClient.disconnect();
+    this.resetMatch();
+    this.phase = "menu";
+    this.emitSnapshot();
+  }
+
+  private handleOnlineState(state: RoomStateView): void {
+    const nowMs = performance.now();
+    this.onlineRoomId = state.matchId || this.onlineRoomId;
+    this.onlineAliveCount = state.aliveCount;
+    this.onlineTotalCount = state.totalPlayers;
+    this.onlineSafeZone = state.safeZone;
+
+    // Sync world loot markers from authoritative server
+    const validKinds = new Set<LootKind>([
+      "medkit",
+      "armor",
+      "helmet",
+      "ammo",
+      "energy_drink",
+      "grenade",
+      "scope",
+    ]);
+    this.lootItems = state.loot.map((item) => ({
+      id: item.id,
+      kind: validKinds.has(item.kind as LootKind) ? (item.kind as LootKind) : "ammo",
+      label: item.label,
+      tier: 1,
+      amount: 1,
+      position: { x: item.x, y: item.y, z: item.z },
+      collected: item.collected,
+    }));
+
+    const activeRemoteIds = new Set<string>();
+    for (const p of state.players) {
+      if (p.id === this.onlineSessionId) {
+        this.predictor.reconcile(
+          this.player,
+          { x: p.x, y: p.y, z: p.z },
+          { x: p.vx, y: p.vy, z: p.vz },
+          p.grounded,
+          p.lastProcessedSeq,
+          this.arena.colliders,
+          (x, z) => this.terrain.getWalkableGroundY(x, z),
+          DEFAULT_SIMULATION_CONFIG.movement,
+        );
+        this.player.health = p.health;
+        this.player.armor = p.armor;
+        this.player.maxArmor = p.maxArmor;
+        this.player.alive = p.alive;
+        this.kills = p.kills;
+        this.placement = p.placement > 0 ? p.placement : Math.max(1, state.aliveCount);
+        this.inventory.medkits = p.medkits;
+        this.inventory.energyDrinks = p.energyDrinks;
+        this.inventory.boostLevel = p.boostLevel;
+
+        if (p.weaponIndex !== this.loadout.activeIndex) {
+          switchWeapon(this.loadout, p.weaponIndex);
+          this.renderer.setActiveWeaponVisual(p.weaponCategory);
+        }
+        const activeSlot = getActiveWeaponSlot(this.loadout);
+        activeSlot.ammoInMag = p.ammoInMag;
+        activeSlot.reserveAmmo = p.reserveAmmo;
+        this.loadout.reloading = p.reloading;
+
+        if (state.phase === "ended") {
+          this.onlineWinnerName = state.winnerName || null;
+          if (state.winnerId === this.onlineSessionId) {
+            this.phase = "victory";
+          } else if (this.phase === "playing") {
+            this.phase = "eliminated";
+          }
+          if (document.pointerLockElement === this.canvas) {
+            document.exitPointerLock();
+          }
+        } else if (!p.alive && this.phase === "playing") {
+          this.phase = "eliminated";
+          if (document.pointerLockElement === this.canvas) {
+            document.exitPointerLock();
+          }
+        } else if (
+          p.alive &&
+          state.phase === "playing" &&
+          (this.phase === "victory" || this.phase === "eliminated")
+        ) {
+          this.onlineWinnerName = null;
+          this.predictor.reset();
+          this.phase = "playing";
+        }
+      } else {
+        activeRemoteIds.add(p.id);
+        this.interpolator.pushSnapshot(p, nowMs);
+      }
+    }
+    this.interpolator.pruneExcept(activeRemoteIds);
+  }
+
   deploy(): void {
     this.audio.unlock();
+    if (this.onlineMode) {
+      if (this.phase === "paused") {
+        this.backpackOpen = false;
+        this.phase = "playing";
+        if (!this.touchControlsEnabled) {
+          this.requestPointerLockSafe();
+        }
+        this.emitSnapshot();
+        return;
+      }
+      void this.disconnectOnline();
+    }
     if (this.phase === "victory" || this.phase === "eliminated") {
       this.resetMatch();
     }
@@ -314,6 +583,9 @@ export class GameClient {
 
   deployOnGround(): void {
     this.audio.unlock();
+    if (this.onlineMode) {
+      void this.disconnectOnline();
+    }
     if (this.phase === "victory" || this.phase === "eliminated") {
       this.resetMatch();
     }
@@ -417,16 +689,31 @@ export class GameClient {
         }
         break;
       case "reload":
-        if (startReload(this.loadout)) this.audio.playReload();
+        if (this.onlineMode) {
+          this.networkClient.sendReload();
+          this.audio.playReload();
+        } else if (startReload(this.loadout)) {
+          this.audio.playReload();
+        }
         break;
       case "interact":
         this.handleInteract();
         break;
       case "medkit":
-        if (tryUseMedkit(this.inventory, this.player)) this.audio.playReload();
+        if (this.onlineMode) {
+          this.networkClient.sendHeal({ item: "medkit" });
+          this.audio.playReload();
+        } else if (tryUseMedkit(this.inventory, this.player)) {
+          this.audio.playReload();
+        }
         break;
       case "boost":
-        if (tryUseEnergyDrink(this.inventory)) this.audio.playReload();
+        if (this.onlineMode) {
+          this.networkClient.sendHeal({ item: "energy_drink" });
+          this.audio.playReload();
+        } else if (tryUseEnergyDrink(this.inventory)) {
+          this.audio.playReload();
+        }
         break;
       case "frag":
         this.throwGrenade("frag");
@@ -511,6 +798,7 @@ export class GameClient {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    void this.networkClient.disconnect();
     this.unbindEvents();
     this.audio.dispose();
     this.renderer.dispose();
@@ -610,7 +898,10 @@ export class GameClient {
       (e.code === "KeyH" || e.code === "Digit4") &&
       this.player.deploymentState === "ground"
     ) {
-      if (tryUseMedkit(this.inventory, this.player)) {
+      if (this.onlineMode) {
+        this.networkClient.sendHeal({ item: "medkit" });
+        this.audio.playReload();
+      } else if (tryUseMedkit(this.inventory, this.player)) {
         this.audio.playReload();
         this.emitSnapshot();
       }
@@ -618,7 +909,10 @@ export class GameClient {
       (e.code === "KeyB" || e.code === "Digit5") &&
       this.player.deploymentState === "ground"
     ) {
-      if (tryUseEnergyDrink(this.inventory)) {
+      if (this.onlineMode) {
+        this.networkClient.sendHeal({ item: "energy_drink" });
+        this.audio.playReload();
+      } else if (tryUseEnergyDrink(this.inventory)) {
         this.audio.playReload();
         this.emitSnapshot();
       }
@@ -639,7 +933,10 @@ export class GameClient {
       this.player.deploymentState === "ground" &&
       !this.activeVehicle
     ) {
-      if (startReload(this.loadout)) {
+      if (this.onlineMode) {
+        this.networkClient.sendReload();
+        this.audio.playReload();
+      } else if (startReload(this.loadout)) {
         this.audio.playReload();
         this.emitSnapshot();
       }
@@ -719,12 +1016,20 @@ export class GameClient {
   private selectWeapon(index: number): void {
     if (switchWeapon(this.loadout, index)) {
       this.renderer.setActiveWeaponVisual(getActiveWeaponSlot(this.loadout).config.category);
+      if (this.onlineMode) {
+        this.networkClient.sendWeaponSwitch({ slotIndex: index });
+      }
       this.audio.playReload();
       this.emitSnapshot();
     }
   }
 
   private handleInteract(): void {
+    if (this.onlineMode) {
+      this.networkClient.sendInteract();
+      this.audio.playReload();
+      return;
+    }
     if (this.activeVehicle) {
       // Exit vehicle to the left side
       const v = this.activeVehicle;
@@ -884,7 +1189,8 @@ export class GameClient {
         });
       }
 
-      const zone = this.safeZone.getSnapshot();
+      const zone =
+        this.onlineMode && this.onlineSafeZone ? this.onlineSafeZone : this.safeZone.getSnapshot();
       this.renderer.syncSafeZone(
         zone.currentCenterX,
         zone.currentCenterZ,
@@ -928,7 +1234,31 @@ export class GameClient {
         this.loadout.reloading,
         this.loadout.muzzleFlashTimer > 0,
       );
-      this.renderer.syncBots(this.bots);
+      if (this.onlineMode) {
+        const remotes = this.interpolator.sampleAll(nowMs);
+        const mapped: TargetBotState[] = remotes.map((r) => ({
+          id: asPlayerId(r.id),
+          name: r.name,
+          teamId: r.teamId === "alpha" ? "alpha" : "bravo",
+          position: r.position,
+          homePosition: r.position,
+          patrolPhase: 0,
+          patrolSpeed: r.speed,
+          patrolRadius: 0,
+          yaw: r.yaw,
+          health: r.health,
+          maxHealth: r.maxHealth,
+          armor: r.armor,
+          maxArmor: r.maxArmor,
+          alive: r.alive,
+          respawnTimer: 0,
+          hitFlashTimer: r.hitFlash,
+          fireCooldown: 0,
+        }));
+        this.renderer.syncBots(mapped);
+      } else {
+        this.renderer.syncBots(this.bots);
+      }
       this.renderer.render();
 
       this.uiAccumSeconds += dtSeconds;
@@ -951,6 +1281,11 @@ export class GameClient {
     }
     if (this.damageFlash > 0) {
       this.damageFlash = Math.max(0, this.damageFlash - dtSeconds * 2.4);
+    }
+
+    if (this.onlineMode) {
+      this.stepOnlineSimulation(dtSeconds);
+      return;
     }
 
     // Boost passive health regen & sprint multiplier
@@ -1116,6 +1451,97 @@ export class GameClient {
     }
 
     this.stepBots(dtSeconds);
+  }
+
+  private stepOnlineSimulation(dtSeconds: number): void {
+    this.renderer.syncAircraft({ x: 120, y: 68, z: 120 }, Math.PI * 0.25, false);
+
+    const kbZ =
+      (this.keys.has("KeyW") || this.keys.has("ArrowUp") ? 1 : 0) -
+      (this.keys.has("KeyS") || this.keys.has("ArrowDown") ? 1 : 0);
+    const kbX =
+      (this.keys.has("KeyD") || this.keys.has("ArrowRight") ? 1 : 0) -
+      (this.keys.has("KeyA") || this.keys.has("ArrowLeft") ? 1 : 0);
+    const moveZ = Math.max(-1, Math.min(1, kbZ + this.virtualMoveZ));
+    const moveX = Math.max(-1, Math.min(1, kbX + this.virtualMoveX));
+
+    if (this.keys.has("Space") && (this.proneToggle || this.crouchToggle)) {
+      this.proneToggle = false;
+      this.crouchToggle = false;
+    }
+    const sprintingKey = this.keys.has("ShiftLeft") || this.keys.has("ShiftRight");
+    if (sprintingKey && moveZ > 0.1 && (this.crouchToggle || this.proneToggle)) {
+      this.crouchToggle = false;
+      this.proneToggle = false;
+    }
+
+    const input: PlayerInputCommand = {
+      seq: 0,
+      moveX,
+      moveZ,
+      yaw: this.yaw,
+      pitch: this.pitch,
+      jump: this.keys.has("Space") && !this.crouchToggle && !this.proneToggle,
+      sprint: sprintingKey,
+      crouch: this.crouchToggle || this.keys.has("ControlLeft"),
+      prone: this.proneToggle,
+      fire: this.firePressed,
+      aim: this.aimPressed,
+      reload: false,
+    };
+    const seq = this.predictor.recordInput(input, dtSeconds);
+    const sequencedInput: PlayerInputCommand = { ...input, seq };
+
+    // Client-side prediction for zero-lag local movement
+    stepPlayerMovement(
+      this.player,
+      sequencedInput,
+      dtSeconds,
+      DEFAULT_SIMULATION_CONFIG.movement,
+      this.arena.colliders,
+      (x, z) => this.terrain.getWalkableGroundY(x, z),
+    );
+    stepWeaponTimers(this.loadout, dtSeconds);
+
+    // Send input command to authoritative game server
+    this.networkClient.sendInput({
+      seq,
+      moveForward: moveZ,
+      moveRight: moveX,
+      yaw: this.yaw,
+      pitch: this.pitch,
+      jump: sequencedInput.jump,
+      sprint: sequencedInput.sprint,
+      crouch: sequencedInput.crouch,
+      prone: sequencedInput.prone ?? false,
+      aim: sequencedInput.aim,
+      dtSeconds,
+    });
+
+    // Server-validated shooting: predict muzzle/recoil locally, server owns ammo/hit/damage
+    if (this.player.alive && this.player.deploymentState === "ground" && !this.backpackOpen) {
+      const moving = Math.hypot(moveX, moveZ) > 0.1;
+      const shot = tryFireWeapon(
+        this.loadout,
+        this.firePressed,
+        this.player.aiming,
+        moving,
+        this.rng,
+      );
+      if (shot.emptyClick) {
+        this.audio.playEmptyClick();
+        this.networkClient.sendReload();
+      } else if (shot.fired) {
+        this.shotsFired += 1;
+        this.audio.playShot(shot.weapon.category);
+        this.networkClient.sendShoot({
+          seq,
+          yaw: this.player.yaw,
+          pitch: this.player.pitch,
+          clientTimeMs: Date.now(),
+        });
+      }
+    }
   }
 
   private getAliveBotsCount(): number {
@@ -1284,12 +1710,19 @@ export class GameClient {
       kills: this.kills,
       shotsFired: this.shotsFired,
       shotsHit: this.shotsHit,
-      aliveCount: aliveBots + (this.player.alive ? 1 : 0),
-      totalContestants: this.bots.length + 1,
+      aliveCount: this.onlineMode ? this.onlineAliveCount : aliveBots + (this.player.alive ? 1 : 0),
+      totalContestants: this.onlineMode ? this.onlineTotalCount : this.bots.length + 1,
       placement: this.placement,
       outsideSafeZone:
-        this.player.deploymentState === "ground" && !this.safeZone.isInside(this.player.position),
-      safeZone: this.safeZone.getSnapshot(),
+        this.player.deploymentState === "ground" &&
+        (this.onlineMode && this.onlineSafeZone
+          ? Math.hypot(
+              this.player.position.x - this.onlineSafeZone.currentCenterX,
+              this.player.position.z - this.onlineSafeZone.currentCenterZ,
+            ) > this.onlineSafeZone.currentRadius
+          : !this.safeZone.isInside(this.player.position)),
+      safeZone:
+        this.onlineMode && this.onlineSafeZone ? this.onlineSafeZone : this.safeZone.getSnapshot(),
       nearbyLootLabel: nearbyLoot?.label ?? null,
       nearbyVehicleLabel: nearbyVeh?.label ?? null,
       inVehicle: this.activeVehicle !== null,
@@ -1306,6 +1739,13 @@ export class GameClient {
       damageFlash: this.damageFlash,
       fps: this.perf.getSnapshot().fps,
       killFeed: this.killFeed,
+      onlineMode: this.onlineMode,
+      onlineStatus: this.onlineStatus,
+      onlineError: this.onlineError,
+      onlineRoomId: this.onlineRoomId,
+      onlinePlayerName: this.onlinePlayerName,
+      onlineWinnerName: this.onlineWinnerName,
+      pingMs: this.onlineMode ? this.networkClient.pingMs : 0,
     };
   }
 

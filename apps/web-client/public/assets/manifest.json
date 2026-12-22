@@ -1,22 +1,22 @@
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "characters": {
     "soldier": "/assets/characters/operators/soldier-realistic.glb"
   },
   "weapons": {
     "assault_rifle": "/assets/weapons/rifle-realistic.glb",
-    "pistol": null,
-    "sniper_rifle": null
+    "pistol": "/assets/weapons/pistol-realistic.glb",
+    "sniper_rifle": "/assets/weapons/sniper-realistic.glb"
   },
   "vehicles": {
-    "jeep": null,
-    "buggy": null
+    "jeep": "/assets/vehicles/jeep-realistic.glb",
+    "buggy": "/assets/vehicles/buggy-realistic.glb"
   },
   "buildings": {
-    "concrete": null,
-    "steel": null,
-    "crate": null,
-    "sandbag": null
+    "concrete": "/assets/buildings/concrete-bunker.glb",
+    "steel": "/assets/buildings/steel-container.glb",
+    "crate": "/assets/buildings/military-crate.glb",
+    "sandbag": "/assets/buildings/sandbag-wall.glb"
   },
   "audio": {
     "assault_rifle": null,

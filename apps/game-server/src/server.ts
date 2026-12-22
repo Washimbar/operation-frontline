@@ -1,11 +1,19 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { createEndpoint, createRouter, defineServer, type Server } from "@colyseus/core";
+import {
+  createEndpoint,
+  createRouter,
+  defineRoom,
+  defineServer,
+  type Server,
+} from "@colyseus/core";
 import { WebSocketTransport } from "@colyseus/ws-transport";
 import { DEFAULT_SIMULATION_CONFIG } from "@frontline/game-config";
 import type { GameServerEnv } from "@frontline/shared-validation";
 import pino, { type Logger } from "pino";
+
+import { BattleRoyaleRoom } from "./rooms/BattleRoyaleRoom.js";
 
 export interface GameServerInstance {
   readonly logger: Logger;
@@ -32,7 +40,11 @@ export function createGameServer(env: GameServerEnv): GameServerInstance {
   });
 
   const colyseus = defineServer({
-    rooms: {},
+    rooms: {
+      battle_royale: defineRoom(BattleRoyaleRoom, {
+        jwtSecret: env.JWT_SECRET,
+      }),
+    },
     routes,
     transport,
     greet: false,

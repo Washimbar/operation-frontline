@@ -6,10 +6,17 @@
   "dependencies": {
     "@fastify/cors": "^11.4.3",
     "@fastify/helmet": "^13.2.1",
+    "@fastify/rate-limit": "^11.3.1",
+    "@frontline/game-config": "workspace:*",
+    "@frontline/shared-types": "workspace:*",
     "@frontline/shared-validation": "workspace:*",
     "fastify": "^5.12.8",
     "fastify-type-provider-zod": "^7.0.0",
-    "pino": "^10.4.0"
+    "ioredis": "^6.2.0",
+    "jose": "^6.3.1",
+    "mongoose": "^9.13.6",
+    "pino": "^10.4.0",
+    "zod": "^4.3.6"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",

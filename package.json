@@ -12,6 +12,7 @@
   },
   "scripts": {
     "dev": "turbo run dev --concurrency=15",
+    "dev:online": "turbo run dev --filter=@frontline/api-server --filter=@frontline/game-server --filter=@frontline/web-client --concurrency=10",
     "build": "turbo run build",
     "lint": "eslint .",
     "format": "prettier --write .",

@@ -28,6 +28,8 @@
     { "path": "../../packages/game-animation" },
     { "path": "../../packages/game-renderer" },
     { "path": "../../packages/game-camera" },
-    { "path": "../../packages/game-audio" }
+    { "path": "../../packages/game-audio" },
+    { "path": "../../packages/game-protocol" },
+    { "path": "../../packages/game-network" }
   ]
 }

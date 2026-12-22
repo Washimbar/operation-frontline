@@ -1,0 +1,17 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "lib": ["ES2023", "DOM"]
+  },
+  "include": ["src"],
+  "references": [
+    { "path": "../shared-types" },
+    { "path": "../game-config" },
+    { "path": "../game-core" },
+    { "path": "../game-physics" },
+    { "path": "../game-player" },
+    { "path": "../game-protocol" }
+  ]
+}

@@ -5,10 +5,27 @@
   "type": "module",
   "dependencies": {
     "@colyseus/core": "^0.18.30",
+    "@colyseus/schema": "^5.0.53",
     "@colyseus/ws-transport": "^0.18.5",
+    "@frontline/game-combat": "workspace:*",
     "@frontline/game-config": "workspace:*",
+    "@frontline/game-core": "workspace:*",
+    "@frontline/game-entities": "workspace:*",
+    "@frontline/game-inventory": "workspace:*",
+    "@frontline/game-loot": "workspace:*",
+    "@frontline/game-physics": "workspace:*",
+    "@frontline/game-player": "workspace:*",
+    "@frontline/game-protocol": "workspace:*",
+    "@frontline/game-safe-zone": "workspace:*",
+    "@frontline/game-terrain": "workspace:*",
+    "@frontline/game-weapons": "workspace:*",
+    "@frontline/shared-types": "workspace:*",
     "@frontline/shared-validation": "workspace:*",
+    "jose": "^6.3.1",
     "pino": "^10.4.0"
+  },
+  "devDependencies": {
+    "@colyseus/sdk": "^0.18.10"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",

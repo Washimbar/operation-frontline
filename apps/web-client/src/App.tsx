@@ -1,6 +1,16 @@
 import type { GraphicsQualityPreset } from "@frontline/game-renderer";
-import { type JSX, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type JSX, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
+import {
+  type ApiRankingEntry,
+  type AuthSession,
+  FrontlineApiClient,
+  clearStoredTokens,
+  getDefaultApiUrl,
+  getDefaultGameWsUrl,
+  loadStoredTokens,
+  saveStoredTokens,
+} from "./api/ApiClient.js";
 import { GameClient, type HudSnapshot } from "./game/GameClient.js";
 
 const QUALITY_OPTIONS: readonly GraphicsQualityPreset[] = ["low", "medium", "high", "ultra"];
@@ -226,8 +236,145 @@ function MobileTouchOverlay({ client }: { readonly client: GameClient }): JSX.El
   );
 }
 
+type MenuTab = "deploy" | "account" | "rankings";
+
 function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
   const hud: HudSnapshot = useSyncExternalStore(client.subscribe, client.getSnapshot);
+  const api = useMemo(() => new FrontlineApiClient(getDefaultApiUrl()), []);
+
+  const [menuTab, setMenuTab] = useState<MenuTab>("deploy");
+  const [callsign, setCallsign] = useState("Operator-01");
+  const [serverUrl, setServerUrl] = useState(getDefaultGameWsUrl);
+  const [matchMode, setMatchMode] = useState<"battle_royale" | "tdm">("battle_royale");
+  const [region, setRegion] = useState<"global" | "na" | "eu" | "asia" | "sa">("global");
+  const [mmBusy, setMmBusy] = useState(false);
+  const [mmNote, setMmNote] = useState<string | null>(null);
+
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [authUsername, setAuthUsername] = useState("");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [rankings, setRankings] = useState<readonly ApiRankingEntry[]>([]);
+  const [rankingsError, setRankingsError] = useState<string | null>(null);
+  const [rankingsLoading, setRankingsLoading] = useState(false);
+
+  // Restore saved JWT session if API server is reachable
+  useEffect(() => {
+    const stored = loadStoredTokens();
+    if (!stored) return;
+    let active = true;
+    void api
+      .getMe(stored.accessToken)
+      .then((me) => {
+        if (!active) return;
+        setSession({
+          ...me,
+          accessToken: stored.accessToken,
+          refreshToken: stored.refreshToken,
+        });
+        setCallsign(me.profile.callsign);
+      })
+      .catch(() => {
+        // API server may be offline; keep local guest flow uninterrupted
+      });
+    return () => {
+      active = false;
+    };
+  }, [api]);
+
+  const loadRankings = async (): Promise<void> => {
+    setRankingsLoading(true);
+    setRankingsError(null);
+    try {
+      const res = await api.getRankings(15);
+      setRankings(res.rankings);
+    } catch (err: unknown) {
+      setRankingsError(err instanceof Error ? err.message : "API server unreachable for rankings");
+    } finally {
+      setRankingsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (menuTab === "rankings" && hud.phase !== "playing") {
+      void loadRankings();
+    }
+  }, [menuTab, hud.phase]);
+
+  const handleFindOnlineMatch = async (): Promise<void> => {
+    setMmBusy(true);
+    setMmNote(null);
+    try {
+      const { ticket } = await api.joinMatchmaking(session?.accessToken ?? null, {
+        callsign,
+        mode: matchMode,
+        region,
+      });
+      setMmNote(`Matched into ${ticket.matchId} — connecting to ${ticket.wsUrl}...`);
+      await client.connectOnline(ticket.wsUrl, callsign, {
+        ...(session?.accessToken ? { token: session.accessToken } : {}),
+        mode: matchMode,
+        roomName: ticket.roomName,
+      });
+    } catch {
+      // Fallback to direct Colyseus connection if API matchmaking server isn't running
+      setMmNote(`Matchmaking API offline — connecting directly to ${serverUrl}...`);
+      await client.connectOnline(serverUrl, callsign, {
+        ...(session?.accessToken ? { token: session.accessToken } : {}),
+        mode: matchMode,
+      });
+    } finally {
+      setMmBusy(false);
+    }
+  };
+
+  const handleDirectJoin = async (): Promise<void> => {
+    setMmBusy(true);
+    setMmNote(null);
+    try {
+      await client.connectOnline(serverUrl, callsign, {
+        ...(session?.accessToken ? { token: session.accessToken } : {}),
+        mode: matchMode,
+      });
+    } finally {
+      setMmBusy(false);
+    }
+  };
+
+  const handleAuthSubmit = async (e: React.SyntheticEvent): Promise<void> => {
+    e.preventDefault();
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const res =
+        authMode === "register"
+          ? await api.register({
+              username: authUsername,
+              email: authEmail,
+              password: authPassword,
+              callsign: callsign.trim() || authUsername,
+            })
+          : await api.login(authUsername, authPassword);
+      saveStoredTokens(res.accessToken, res.refreshToken);
+      setSession(res);
+      setCallsign(res.profile.callsign);
+      setAuthPassword("");
+    } catch (err: unknown) {
+      setAuthError(err instanceof Error ? err.message : "Authentication failed");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = (): void => {
+    clearStoredTokens();
+    setSession(null);
+  };
+
   const accuracy = hud.shotsFired > 0 ? Math.round((hud.shotsHit / hud.shotsFired) * 100) : 0;
   const scoped =
     hud.phase === "playing" &&
@@ -249,7 +396,7 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
       {/* Top tactical bar with PUBG Compass */}
       <header className="hud-topbar">
         <div className="hud-badge">
-          <span className="label">ISLAND</span>
+          <span className="label">{hud.onlineMode ? "ONLINE" : "ISLAND"}</span>
           <strong>{hud.mapName}</strong>
         </div>
 
@@ -262,6 +409,11 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
         </div>
 
         <div className="hud-stats">
+          {hud.onlineMode ? (
+            <span className="online-pill" title={`Room ${hud.onlineRoomId ?? ""}`}>
+              LIVE · {hud.pingMs}ms
+            </span>
+          ) : null}
           <span className="cam-pill">{hud.cameraMode.toUpperCase()} [V]</span>
           <span>{hud.fps} FPS</span>
         </div>
@@ -503,156 +655,484 @@ function HudLayer({ client }: { readonly client: GameClient }): JSX.Element {
           aria-modal="true"
           aria-label="Operation Frontline menu"
         >
-          <div className="overlay__card">
-            <p className="overlay__eyebrow">BATTLE ROYALE · {hud.mapName}</p>
-            <h1>
-              {hud.phase === "victory"
-                ? "VICTORY — #1 OPERATIVE"
-                : hud.phase === "eliminated"
-                  ? `ELIMINATED — #${hud.placement} / ${hud.totalContestants}`
-                  : "Operation Frontline"}
-            </h1>
-            <p className="overlay__desc">
-              {hud.phase === "victory"
-                ? `You survived Solstice Island with ${hud.kills} eliminations and ${accuracy}% accuracy.`
-                : hud.phase === "eliminated"
-                  ? `Finished #${hud.placement} with ${hud.kills} eliminations. Redeploy to drop again.`
-                  : hud.phase === "menu"
-                    ? "Drop onto Solstice Island, drive 4x4 tactical vehicles, loot scopes, armor, medkits & grenades, stay inside the shrinking safe zone, and be the last operative standing."
-                    : "Match paused. Adjust camera, graphics preset, sensitivity, or mobile touch HUD."}
-            </p>
+          <div className="overlay__card overlay__card--wide">
+            <div className="overlay__header-row">
+              <div>
+                <p className="overlay__eyebrow">
+                  {hud.onlineMode
+                    ? `ONLINE MULTIPLAYER · ROOM ${hud.onlineRoomId ?? "LIVE"}`
+                    : `BATTLE ROYALE · ${hud.mapName}`}
+                </p>
+                <h1>
+                  {hud.phase === "victory"
+                    ? "VICTORY — #1 OPERATIVE"
+                    : hud.phase === "eliminated"
+                      ? `ELIMINATED — #${hud.placement} / ${hud.totalContestants}`
+                      : "Operation Frontline"}
+                </h1>
+              </div>
 
-            <div className="overlay__actions">
-              <button
-                type="button"
-                className="btn btn--primary"
-                onClick={() => {
-                  client.deploy();
-                }}
-              >
-                {hud.phase === "menu"
-                  ? "Deploy via Aircraft"
-                  : hud.phase === "paused"
-                    ? "Resume Match"
-                    : "Drop Again"}
-              </button>
-              {hud.phase === "menu" ? (
+              <nav className="menu-tabs" aria-label="Lobby navigation">
                 <button
                   type="button"
-                  className="btn"
+                  className={`tab-btn ${menuTab === "deploy" ? "tab-btn--active" : ""}`}
                   onClick={() => {
-                    client.deployOnGround();
+                    setMenuTab("deploy");
                   }}
                 >
-                  Deploy on Ground (Instant)
+                  Deploy
                 </button>
-              ) : null}
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  client.toggleCameraMode();
-                }}
-              >
-                Camera: {hud.cameraMode.toUpperCase()}
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  client.resetMatch();
-                }}
-              >
-                Reset Match
-              </button>
-            </div>
-
-            <div className="settings-grid">
-              <label className="setting-item">
-                <span>Graphics Preset</span>
-                <select
-                  value={hud.quality}
-                  onChange={(e) => {
-                    client.setQuality(e.target.value as GraphicsQualityPreset);
+                <button
+                  type="button"
+                  className={`tab-btn ${menuTab === "account" ? "tab-btn--active" : ""}`}
+                  onClick={() => {
+                    setMenuTab("account");
                   }}
                 >
-                  {QUALITY_OPTIONS.map((q) => (
-                    <option key={q} value={q}>
-                      {q.toUpperCase()}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="setting-item">
-                <span>Mouse Sensitivity ({Math.round(hud.sensitivity * 10000) / 10})</span>
-                <input
-                  type="range"
-                  min={0.0008}
-                  max={0.006}
-                  step={0.0002}
-                  value={hud.sensitivity}
-                  onChange={(e) => {
-                    client.setSensitivity(Number(e.target.value));
+                  {session ? session.profile.callsign : "Account"}
+                </button>
+                <button
+                  type="button"
+                  className={`tab-btn ${menuTab === "rankings" ? "tab-btn--active" : ""}`}
+                  onClick={() => {
+                    setMenuTab("rankings");
                   }}
-                />
-              </label>
-
-              <label className="setting-item setting-item--inline">
-                <input
-                  type="checkbox"
-                  checked={hud.muted}
-                  onChange={(e) => {
-                    client.setMuted(e.target.checked);
-                  }}
-                />
-                <span>Mute Audio</span>
-              </label>
-
-              <label className="setting-item setting-item--inline">
-                <input
-                  type="checkbox"
-                  checked={hud.touchControlsEnabled}
-                  onChange={(e) => {
-                    client.setTouchControlsEnabled(e.target.checked);
-                  }}
-                />
-                <span>Mobile Touch HUD</span>
-              </label>
+                >
+                  Rankings
+                </button>
+              </nav>
             </div>
 
-            <div className="controls-grid">
-              <div>
-                <strong>WASD</strong> Move / Drive
-              </div>
-              <div>
-                <strong>Space</strong> Jump / Brake
-              </div>
-              <div>
-                <strong>Alt</strong> 360° Free-Look
-              </div>
-              <div>
-                <strong>F</strong> Loot / Drive
-              </div>
-              <div>
-                <strong>C / Z</strong> Crouch / Prone
-              </div>
-              <div>
-                <strong>G / T</strong> Frag / Smoke
-              </div>
-              <div>
-                <strong>H / B</strong> Medkit / Boost
-              </div>
-              <div>
-                <strong>Tab / I</strong> Backpack
-              </div>
-              <div>
-                <strong>1 / 2 / 3</strong> Weapons
-              </div>
-              <div>
-                <strong>V</strong> FPS / TPS
-              </div>
-            </div>
+            {menuTab === "deploy" ? (
+              <>
+                <p className="overlay__desc">
+                  {hud.phase === "victory"
+                    ? `You survived Solstice Island with ${hud.kills} eliminations and ${accuracy}% accuracy.`
+                    : hud.phase === "eliminated"
+                      ? `Finished #${hud.placement} with ${hud.kills} eliminations.${hud.onlineWinnerName ? ` Match winner: ${hud.onlineWinnerName}.` : ""}`
+                      : hud.phase === "menu"
+                        ? "Fight live online via Colyseus multiplayer servers or drop solo onto Solstice Island with vehicles, loot, safe-zone combat, and FPS/TPS cameras."
+                        : "Match paused. Adjust camera, graphics preset, sensitivity, or mobile touch HUD."}
+                </p>
+
+                <div className="overlay__actions">
+                  <button
+                    type="button"
+                    className="btn btn--primary"
+                    onClick={() => {
+                      client.deploy();
+                    }}
+                  >
+                    {hud.phase === "menu"
+                      ? "Deploy via Aircraft"
+                      : hud.phase === "paused"
+                        ? "Resume Match"
+                        : "Drop Again"}
+                  </button>
+                  {hud.phase === "menu" ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        client.deployOnGround();
+                      }}
+                    >
+                      Deploy on Ground (Instant)
+                    </button>
+                  ) : null}
+                  {hud.onlineMode ? (
+                    <button
+                      type="button"
+                      className="btn btn--danger"
+                      onClick={() => {
+                        void client.disconnectOnline();
+                      }}
+                    >
+                      Leave Online Match
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      client.toggleCameraMode();
+                    }}
+                  >
+                    Camera: {hud.cameraMode.toUpperCase()}
+                  </button>
+                  {!hud.onlineMode ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        client.resetMatch();
+                      }}
+                    >
+                      Reset Match
+                    </button>
+                  ) : null}
+                </div>
+
+                {/* Live Online Multiplayer Panel */}
+                {!hud.onlineMode ? (
+                  <section className="online-panel" aria-label="Online multiplayer lobby">
+                    <div className="online-panel__title">
+                      <strong>ONLINE MULTIPLAYER (COLYSEUS)</strong>
+                      <span>2–32 Players · Authoritative Server + AI Fill</span>
+                    </div>
+                    <div className="form-grid">
+                      <label className="setting-item">
+                        <span>Callsign</span>
+                        <input
+                          type="text"
+                          value={callsign}
+                          maxLength={24}
+                          onChange={(e) => {
+                            setCallsign(e.target.value);
+                          }}
+                        />
+                      </label>
+                      <label className="setting-item">
+                        <span>Game Server (WS)</span>
+                        <input
+                          type="text"
+                          value={serverUrl}
+                          onChange={(e) => {
+                            setServerUrl(e.target.value);
+                          }}
+                        />
+                      </label>
+                      <label className="setting-item">
+                        <span>Mode</span>
+                        <select
+                          value={matchMode}
+                          onChange={(e) => {
+                            setMatchMode(e.target.value as "battle_royale" | "tdm");
+                          }}
+                        >
+                          <option value="battle_royale">Battle Royale</option>
+                          <option value="tdm">Team Deathmatch</option>
+                        </select>
+                      </label>
+                      <label className="setting-item">
+                        <span>Region</span>
+                        <select
+                          value={region}
+                          onChange={(e) => {
+                            setRegion(e.target.value as "global" | "na" | "eu" | "asia" | "sa");
+                          }}
+                        >
+                          <option value="global">Global</option>
+                          <option value="na">North America</option>
+                          <option value="eu">Europe</option>
+                          <option value="asia">Asia</option>
+                          <option value="sa">South America</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="online-panel__actions">
+                      <button
+                        type="button"
+                        className="btn btn--success"
+                        disabled={mmBusy || hud.onlineStatus === "connecting"}
+                        onClick={() => {
+                          void handleFindOnlineMatch();
+                        }}
+                      >
+                        {mmBusy || hud.onlineStatus === "connecting"
+                          ? "Connecting..."
+                          : "Find Online Match"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={mmBusy || hud.onlineStatus === "connecting"}
+                        onClick={() => {
+                          void handleDirectJoin();
+                        }}
+                      >
+                        Direct Join Server
+                      </button>
+                    </div>
+                    {mmNote ? <p className="status-note">{mmNote}</p> : null}
+                    {hud.onlineError ? (
+                      <p className="status-error">Connection failed: {hud.onlineError}</p>
+                    ) : null}
+                  </section>
+                ) : null}
+
+                <div className="settings-grid">
+                  <label className="setting-item">
+                    <span>Graphics Preset</span>
+                    <select
+                      value={hud.quality}
+                      onChange={(e) => {
+                        client.setQuality(e.target.value as GraphicsQualityPreset);
+                      }}
+                    >
+                      {QUALITY_OPTIONS.map((q) => (
+                        <option key={q} value={q}>
+                          {q.toUpperCase()}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="setting-item">
+                    <span>Mouse Sensitivity ({Math.round(hud.sensitivity * 10000) / 10})</span>
+                    <input
+                      type="range"
+                      min={0.0008}
+                      max={0.006}
+                      step={0.0002}
+                      value={hud.sensitivity}
+                      onChange={(e) => {
+                        client.setSensitivity(Number(e.target.value));
+                      }}
+                    />
+                  </label>
+
+                  <label className="setting-item setting-item--inline">
+                    <input
+                      type="checkbox"
+                      checked={hud.muted}
+                      onChange={(e) => {
+                        client.setMuted(e.target.checked);
+                      }}
+                    />
+                    <span>Mute Audio</span>
+                  </label>
+
+                  <label className="setting-item setting-item--inline">
+                    <input
+                      type="checkbox"
+                      checked={hud.touchControlsEnabled}
+                      onChange={(e) => {
+                        client.setTouchControlsEnabled(e.target.checked);
+                      }}
+                    />
+                    <span>Mobile Touch HUD</span>
+                  </label>
+                </div>
+
+                <div className="controls-grid">
+                  <div>
+                    <strong>WASD</strong> Move / Drive
+                  </div>
+                  <div>
+                    <strong>Space</strong> Jump / Brake
+                  </div>
+                  <div>
+                    <strong>Alt</strong> 360° Free-Look
+                  </div>
+                  <div>
+                    <strong>F</strong> Loot / Drive
+                  </div>
+                  <div>
+                    <strong>C / Z</strong> Crouch / Prone
+                  </div>
+                  <div>
+                    <strong>G / T</strong> Frag / Smoke
+                  </div>
+                  <div>
+                    <strong>H / B</strong> Medkit / Boost
+                  </div>
+                  <div>
+                    <strong>Tab / I</strong> Backpack
+                  </div>
+                  <div>
+                    <strong>1 / 2 / 3</strong> Weapons
+                  </div>
+                  <div>
+                    <strong>V</strong> FPS / TPS
+                  </div>
+                </div>
+              </>
+            ) : null}
+
+            {menuTab === "account" ? (
+              <section className="account-panel" aria-label="Operative account">
+                {session ? (
+                  <>
+                    <div className="profile-summary">
+                      <div>
+                        <strong>{session.profile.callsign}</strong>
+                        <span className="profile-meta">
+                          @{session.user.username} · {session.stats.tier} ({session.stats.rating}{" "}
+                          MMR)
+                        </span>
+                      </div>
+                      <button type="button" className="btn" onClick={handleSignOut}>
+                        Sign Out
+                      </button>
+                    </div>
+                    <div className="stats-cards">
+                      <div className="stat-card">
+                        <span>MATCHES</span>
+                        <strong>{session.stats.matchesPlayed}</strong>
+                      </div>
+                      <div className="stat-card">
+                        <span>WINS</span>
+                        <strong>{session.stats.wins}</strong>
+                      </div>
+                      <div className="stat-card">
+                        <span>KILLS</span>
+                        <strong>{session.stats.kills}</strong>
+                      </div>
+                      <div className="stat-card">
+                        <span>HEADSHOTS</span>
+                        <strong>{session.stats.headshots}</strong>
+                      </div>
+                      <div className="stat-card">
+                        <span>TIER</span>
+                        <strong>{session.stats.tier}</strong>
+                      </div>
+                    </div>
+                    <div className="backpack-grid">
+                      <div>
+                        <strong>Helmet:</strong> {session.inventory.equippedHelmet}
+                      </div>
+                      <div>
+                        <strong>Vest:</strong> {session.inventory.equippedVest}
+                      </div>
+                      <div>
+                        <strong>Uniform Camo:</strong> {session.inventory.equippedCamo}
+                      </div>
+                      <div>
+                        <strong>Weapon Skin:</strong> {session.inventory.equippedPrimarySkin}
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <form
+                    className="auth-form"
+                    onSubmit={(e) => {
+                      void handleAuthSubmit(e);
+                    }}
+                  >
+                    <div className="overlay__actions">
+                      <button
+                        type="button"
+                        className={`btn ${authMode === "login" ? "btn--primary" : ""}`}
+                        onClick={() => {
+                          setAuthMode("login");
+                          setAuthError(null);
+                        }}
+                      >
+                        Sign In
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn ${authMode === "register" ? "btn--primary" : ""}`}
+                        onClick={() => {
+                          setAuthMode("register");
+                          setAuthError(null);
+                        }}
+                      >
+                        Create Account
+                      </button>
+                    </div>
+                    <div className="form-grid">
+                      <label className="setting-item">
+                        <span>{authMode === "login" ? "Username or Email" : "Username"}</span>
+                        <input
+                          type="text"
+                          required
+                          value={authUsername}
+                          onChange={(e) => {
+                            setAuthUsername(e.target.value);
+                          }}
+                        />
+                      </label>
+                      {authMode === "register" ? (
+                        <label className="setting-item">
+                          <span>Email</span>
+                          <input
+                            type="email"
+                            required
+                            value={authEmail}
+                            onChange={(e) => {
+                              setAuthEmail(e.target.value);
+                            }}
+                          />
+                        </label>
+                      ) : null}
+                      <label className="setting-item">
+                        <span>Password</span>
+                        <input
+                          type="password"
+                          required
+                          minLength={authMode === "register" ? 8 : 1}
+                          value={authPassword}
+                          onChange={(e) => {
+                            setAuthPassword(e.target.value);
+                          }}
+                        />
+                      </label>
+                    </div>
+                    {authError ? <p className="status-error">{authError}</p> : null}
+                    <button type="submit" className="btn btn--primary" disabled={authBusy}>
+                      {authBusy
+                        ? "Authenticating..."
+                        : authMode === "register"
+                          ? "Register Operative"
+                          : "Sign In"}
+                    </button>
+                  </form>
+                )}
+              </section>
+            ) : null}
+
+            {menuTab === "rankings" ? (
+              <section className="rankings-panel" aria-label="Season leaderboard">
+                <div className="online-panel__title">
+                  <strong>SEASON 1 LEADERBOARD</strong>
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    disabled={rankingsLoading}
+                    onClick={() => {
+                      void loadRankings();
+                    }}
+                  >
+                    {rankingsLoading ? "Loading..." : "Refresh"}
+                  </button>
+                </div>
+                {rankingsError ? <p className="status-error">{rankingsError}</p> : null}
+                {rankings.length === 0 && !rankingsLoading && !rankingsError ? (
+                  <p className="status-note">
+                    No ranked operatives recorded yet. Register an account and complete a match to
+                    claim #1!
+                  </p>
+                ) : null}
+                {rankings.length > 0 ? (
+                  <table className="rankings-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>Callsign</th>
+                        <th>Tier</th>
+                        <th>Rating</th>
+                        <th>Wins</th>
+                        <th>Kills</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rankings.map((row) => (
+                        <tr key={row.playerId}>
+                          <td>{row.rank}</td>
+                          <td>{row.callsign}</td>
+                          <td>{row.tier}</td>
+                          <td>{row.rating}</td>
+                          <td>{row.wins}</td>
+                          <td>{row.kills}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : null}
+              </section>
+            ) : null}
           </div>
         </div>
       ) : null}

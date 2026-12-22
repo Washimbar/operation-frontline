@@ -25,6 +25,10 @@ blob-report/
 npm-debug.log*
 pnpm-debug.log*
 
+# Blender auto-backups
+*.blend1
+*.blend2
+
 # OS / IDE
 .DS_Store
 Thumbs.db

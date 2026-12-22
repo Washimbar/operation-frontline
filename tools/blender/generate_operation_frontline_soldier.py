@@ -95,6 +95,9 @@ class SoldierConfig:
     head_lat_segments: int = 44
     subdiv_level: int = 1
     texture_size: int = 512
+    image_format: str = "WEBP"
+    image_quality: int = 82
+    merge_by_material: bool = True
     fps: int = 30
     goggles_position: str = "helmet"  # "helmet" or "eyes"
     include_optional_rifle: bool = True
@@ -4147,7 +4150,73 @@ def render_preview_images(
 # ==============================================================================
 
 
-def _safe_gltf_export(filepath: Path, objects: list[bpy.types.Object], include_animations: bool) -> None:
+def _merge_meshes_by_material(
+    armature: bpy.types.Object,
+    meshes: list[bpy.types.Object],
+    prefix: str,
+) -> list[bpy.types.Object]:
+    """Create temporary per-material merged copies of skinned meshes to cut runtime draw calls."""
+    temp_col = ensure_collection(f"_ExportTmp_{prefix}")
+    buckets: dict[str, list[bpy.types.Object]] = {}
+    for obj in meshes:
+        if obj.type != "MESH" or len(obj.data.polygons) == 0:
+            continue
+        mat_key = obj.data.materials[0].name if len(obj.data.materials) > 0 and obj.data.materials[0] else "Default"
+        buckets.setdefault(mat_key, []).append(obj)
+
+    merged_objs: list[bpy.types.Object] = []
+    for mat_key, group in buckets.items():
+        clones: list[bpy.types.Object] = []
+        for src in group:
+            dup = src.copy()
+            dup.data = src.data.copy()
+            link_object(dup, temp_col)
+            dup.hide_viewport = False
+            clones.append(dup)
+
+        if len(clones) == 1:
+            merged = clones[0]
+        else:
+            bpy.ops.object.select_all(action="DESELECT")
+            for c in clones:
+                c.select_set(True)
+            bpy.context.view_layer.objects.active = clones[0]
+            bpy.ops.object.join()
+            merged = bpy.context.view_layer.objects.active
+
+        safe_key = mat_key.replace("Mat_", "").replace(" ", "_")
+        merged.name = f"Operator_{prefix}_{safe_key}"
+        merged.parent = armature
+        # Ensure single clean Armature modifier bound to Armature_Operator
+        for m in list(merged.modifiers):
+            if m.type == "ARMATURE":
+                merged.modifiers.remove(m)
+        am = merged.modifiers.new(name="Armature", type="ARMATURE")
+        am.object = armature
+        merged_objs.append(merged)
+
+    return merged_objs
+
+
+def _cleanup_temp_collection(prefix: str) -> None:
+    col = bpy.data.collections.get(f"_ExportTmp_{prefix}")
+    if col is None:
+        return
+    for obj in list(col.objects):
+        mesh_data = obj.data if obj.type == "MESH" else None
+        bpy.data.objects.remove(obj, do_unlink=True)
+        if mesh_data is not None and mesh_data.users == 0:
+            bpy.data.meshes.remove(mesh_data)
+    bpy.data.collections.remove(col)
+
+
+def _safe_gltf_export(
+    filepath: Path,
+    objects: list[bpy.types.Object],
+    include_animations: bool,
+    image_format: str = "WEBP",
+    image_quality: int = 82,
+) -> None:
     """Export the exact object selection to glTF 2.0 binary (.glb), filtering supported kwargs."""
     filepath.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.object.select_all(action="DESELECT")
@@ -4161,7 +4230,13 @@ def _safe_gltf_export(filepath: Path, objects: list[bpy.types.Object], include_a
         except RuntimeError:
             pass
 
-    supported = {p.identifier for p in bpy.ops.export_scene.gltf.get_rna_type().properties}
+    rna_props = bpy.ops.export_scene.gltf.get_rna_type().properties
+    supported = {p.identifier for p in rna_props}
+    fmt = image_format
+    if "export_image_format" in supported:
+        allowed_fmts = {item.identifier for item in rna_props["export_image_format"].enum_items}
+        if fmt not in allowed_fmts:
+            fmt = "AUTO"
     desired: dict[str, Any] = {
         "filepath": str(filepath),
         "export_format": "GLB",
@@ -4171,7 +4246,9 @@ def _safe_gltf_export(filepath: Path, objects: list[bpy.types.Object], include_a
         "export_texcoords": True,
         "export_normals": True,
         "export_materials": "EXPORT",
-        "export_image_format": "AUTO",
+        "export_image_format": fmt,
+        "export_image_quality": image_quality,
+        "export_image_add_webp": False,
         "export_skins": True,
         "export_all_influences": False,
         "export_def_bones": True,
@@ -4209,7 +4286,21 @@ def export_glb(
     armature["noteCombatAnimations"] = "Reload, Rifle_Aim, and Rifle_Fire are procedural starting clips."
 
     exported: list[Path] = []
-    _safe_gltf_export(cfg.output_glb, [armature, *lod0_meshes, *sockets.values()], include_animations=True)
+    if cfg.merge_by_material:
+        export_meshes = _merge_meshes_by_material(armature, lod0_meshes, "LOD0")
+    else:
+        export_meshes = lod0_meshes
+    try:
+        _safe_gltf_export(
+            cfg.output_glb,
+            [armature, *export_meshes, *sockets.values()],
+            include_animations=True,
+            image_format=cfg.image_format,
+            image_quality=cfg.image_quality,
+        )
+    finally:
+        if cfg.merge_by_material:
+            _cleanup_temp_collection("LOD0")
     exported.append(cfg.output_glb)
 
     for lod_name, meshes in lod_map.items():
@@ -4218,7 +4309,20 @@ def export_glb(
         if col is not None:
             col.hide_viewport = False
         lod_path = cfg.output_glb.with_name(f"{cfg.output_glb.stem}-{tier}.glb")
-        _safe_gltf_export(lod_path, [armature, *meshes, *sockets.values()], include_animations=True)
+        lod_export_meshes = (
+            _merge_meshes_by_material(armature, meshes, tier.upper()) if cfg.merge_by_material else meshes
+        )
+        try:
+            _safe_gltf_export(
+                lod_path,
+                [armature, *lod_export_meshes, *sockets.values()],
+                include_animations=True,
+                image_format=cfg.image_format,
+                image_quality=cfg.image_quality,
+            )
+        finally:
+            if cfg.merge_by_material:
+                _cleanup_temp_collection(tier.upper())
         if col is not None:
             col.hide_viewport = True
         exported.append(lod_path)
@@ -4227,7 +4331,13 @@ def export_glb(
         rifle_col = bpy.data.collections.get("Optional_Weapon")
         if rifle_col is not None:
             rifle_col.hide_viewport = False
-        _safe_gltf_export(cfg.output_rifle_glb, rifle_objs, include_animations=False)
+        _safe_gltf_export(
+            cfg.output_rifle_glb,
+            rifle_objs,
+            include_animations=False,
+            image_format=cfg.image_format,
+            image_quality=cfg.image_quality,
+        )
         if rifle_col is not None:
             rifle_col.hide_viewport = True
         exported.append(cfg.output_rifle_glb)
@@ -4367,6 +4477,9 @@ def parse_args(argv: list[str]) -> SoldierConfig:
     parser = argparse.ArgumentParser(description="Generate Operation Frontline 3D Military Soldier in Blender.")
     parser.add_argument("--base-mesh", type=str, default=None, help="Path to licensed human base mesh (.glb/.fbx/.obj).")
     parser.add_argument("--texture-size", type=int, default=512, help="Generated PBR texture resolution (e.g. 512, 1024).")
+    parser.add_argument("--image-format", choices=("WEBP", "JPEG", "AUTO"), default="WEBP", help="Embedded glTF texture format.")
+    parser.add_argument("--image-quality", type=int, default=82, help="Embedded WebP/JPEG texture quality (1–100).")
+    parser.add_argument("--no-merge", action="store_true", help="Disable per-material mesh merging on GLB export.")
     parser.add_argument("--subdiv", type=int, default=1, help="Subdivision level on organic body/head meshes (0–2).")
     parser.add_argument("--goggles", choices=("helmet", "eyes"), default="helmet", help="Goggle placement mode.")
     parser.add_argument("--skip-renders", action="store_true", help="Skip rendering preview PNG images.")
@@ -4379,6 +4492,9 @@ def parse_args(argv: list[str]) -> SoldierConfig:
     cfg = SoldierConfig(
         base_mesh_path=ns.base_mesh,
         texture_size=max(128, min(2048, ns.texture_size)),
+        image_format=ns.image_format,
+        image_quality=max(30, min(100, ns.image_quality)),
+        merge_by_material=not ns.no_merge,
         subdiv_level=max(0, min(2, ns.subdiv)),
         goggles_position=ns.goggles,
         render_previews=not ns.skip_renders,

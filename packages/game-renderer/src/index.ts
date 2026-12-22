@@ -198,6 +198,15 @@ interface EffectEntry {
   readonly expandRate: number;
 }
 
+interface BallisticParticle {
+  readonly mesh: Mesh;
+  readonly vx: number;
+  vy: number;
+  readonly vz: number;
+  readonly spin: number;
+  remainingSeconds: number;
+}
+
 export class TacticalArenaRenderer {
   readonly scene: Scene;
   readonly playerBodyRoot: TransformNode;
@@ -218,6 +227,9 @@ export class TacticalArenaRenderer {
   private loadedManifest: GameAssetManifest | null = null;
   private readonly tracers: TracerEntry[] = [];
   private readonly areaEffects: EffectEntry[] = [];
+  private readonly ballisticParticles: BallisticParticle[] = [];
+  private readonly sparkMat: StandardMaterial;
+  private readonly brassMat: StandardMaterial;
   private readonly muzzleFlashMesh: Mesh;
   private readonly muzzleLight: PointLight;
   private readonly weaponParts = new Map<WeaponCategory, TransformNode>();
@@ -311,6 +323,16 @@ export class TacticalArenaRenderer {
     const { flashMesh, light } = this.buildWeaponViewModels();
     this.muzzleFlashMesh = flashMesh;
     this.muzzleLight = light;
+
+    this.sparkMat = new StandardMaterial("impact-spark-mat", this.scene);
+    this.sparkMat.emissiveColor = new Color3(1.0, 0.72, 0.25);
+    this.sparkMat.diffuseColor = new Color3(1.0, 0.85, 0.45);
+    this.sparkMat.disableLighting = true;
+
+    this.brassMat = new StandardMaterial("shell-brass-mat", this.scene);
+    this.brassMat.diffuseColor = new Color3(0.86, 0.68, 0.22);
+    this.brassMat.emissiveColor = new Color3(0.32, 0.22, 0.05);
+
     this.setActiveWeaponVisual("assault_rifle");
 
     this.safeZoneWall = this.buildSafeZoneWall();
@@ -962,6 +984,10 @@ export class TacticalArenaRenderer {
         this.playerRig.weaponMeshes.set(cat, tpsNew);
         if (cat === "assault_rifle") {
           this.playerRig.muzzleFlash.position.set(0, 0.096, 0.67);
+        } else if (cat === "pistol") {
+          this.playerRig.muzzleFlash.position.set(0, 0.083, 0.21);
+        } else {
+          this.playerRig.muzzleFlash.position.set(0, 0.1, 0.91);
         }
       }
     }
@@ -973,17 +999,28 @@ export class TacticalArenaRenderer {
       for (const child of entry.node.getChildMeshes()) {
         child.setEnabled(false);
       }
-      this.assetManager.instantiate(url, `veh-glb-${id}`, entry.node);
+      const vehInst = this.assetManager.instantiate(url, `veh-glb-${id}`, entry.node);
+      if (vehInst) {
+        for (const m of vehInst.getChildMeshes()) {
+          m.receiveShadows = true;
+          this.shadowGenerator?.addShadowCaster(m);
+        }
+      }
     }
 
-    // 4. Buildings / Props
+    // 4. Buildings / Props (unit 1x1x1m GLBs scaled precisely to match AABB colliders)
     for (const { block, mesh } of this.arenaBlockVisuals) {
       const url = manifest.buildings[block.material];
       if (!url) continue;
       const anchor = new TransformNode(`bldg-anchor-${block.id}`, this.scene);
       anchor.position.set(block.center.x, block.center.y - block.size.y * 0.5, block.center.z);
+      anchor.scaling.set(block.size.x, block.size.y, block.size.z);
       const inst = this.assetManager.instantiate(url, `bldg-glb-${block.id}`, anchor);
       if (inst) {
+        for (const m of inst.getChildMeshes()) {
+          m.receiveShadows = true;
+          this.shadowGenerator?.addShadowCaster(m);
+        }
         mesh.setEnabled(false);
       }
     }
@@ -1223,6 +1260,59 @@ export class TacticalArenaRenderer {
     );
     mesh.color = isEnemy ? new Color3(1, 0.35, 0.25) : new Color3(1, 0.9, 0.45);
     this.tracers.push({ mesh, remainingSeconds: 0.08 });
+
+    // Impact sparks burst at bullet endpoint + brass casing ejection near shooter
+    this.spawnImpactBurst(end);
+    if (!isEnemy) {
+      const dirX = end.x - start.x;
+      const dirZ = end.z - start.z;
+      this.spawnShellCasing(start, Math.atan2(dirX, dirZ));
+    }
+  }
+
+  spawnImpactBurst(position: Vec3Like): void {
+    if (this.ballisticParticles.length > 64) return;
+    const count = 4;
+    for (let i = 0; i < count; i += 1) {
+      const angle = (Math.PI * 2 * i) / count + Math.random() * 0.8;
+      const speed = 1.6 + Math.random() * 2.8;
+      const spark = MeshBuilder.CreateBox(
+        `spark-${Date.now()}-${i}-${Math.random()}`,
+        { size: 0.055 },
+        this.scene,
+      );
+      spark.position.set(position.x, position.y, position.z);
+      spark.material = this.sparkMat;
+      this.ballisticParticles.push({
+        mesh: spark,
+        vx: Math.cos(angle) * speed,
+        vy: 1.4 + Math.random() * 2.6,
+        vz: Math.sin(angle) * speed,
+        spin: 8 + Math.random() * 10,
+        remainingSeconds: 0.24 + Math.random() * 0.12,
+      });
+    }
+  }
+
+  spawnShellCasing(origin: Vec3Like, yaw: number): void {
+    if (this.ballisticParticles.length > 64) return;
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+    const shell = MeshBuilder.CreateCylinder(
+      `shell-${Date.now()}-${Math.random()}`,
+      { diameter: 0.018, height: 0.052, tessellation: 6 },
+      this.scene,
+    );
+    shell.position.set(origin.x + rightX * 0.26, origin.y - 0.06, origin.z + rightZ * 0.26);
+    shell.material = this.brassMat;
+    this.ballisticParticles.push({
+      mesh: shell,
+      vx: rightX * (1.8 + Math.random() * 0.8),
+      vy: 1.6 + Math.random() * 0.6,
+      vz: rightZ * (1.8 + Math.random() * 0.8),
+      spin: 18,
+      remainingSeconds: 0.65,
+    });
   }
 
   stepEffects(dtSeconds: number): void {
@@ -1238,6 +1328,23 @@ export class TacticalArenaRenderer {
       if (entry.remainingSeconds <= 0) {
         entry.mesh.dispose();
         this.tracers.splice(i, 1);
+      }
+    }
+
+    for (let i = this.ballisticParticles.length - 1; i >= 0; i -= 1) {
+      const p = this.ballisticParticles[i];
+      if (!p) continue;
+      p.remainingSeconds -= dtSeconds;
+      if (p.remainingSeconds <= 0) {
+        p.mesh.dispose();
+        this.ballisticParticles.splice(i, 1);
+      } else {
+        p.vy -= 12.5 * dtSeconds;
+        p.mesh.position.x += p.vx * dtSeconds;
+        p.mesh.position.y += p.vy * dtSeconds;
+        p.mesh.position.z += p.vz * dtSeconds;
+        p.mesh.rotation.x += p.spin * dtSeconds;
+        p.mesh.rotation.z += p.spin * 0.7 * dtSeconds;
       }
     }
 
@@ -1279,6 +1386,10 @@ export class TacticalArenaRenderer {
       fx.mesh.dispose();
     }
     this.areaEffects.length = 0;
+    for (const p of this.ballisticParticles) {
+      p.mesh.dispose();
+    }
+    this.ballisticParticles.length = 0;
     this.scene.dispose();
   }
 }
